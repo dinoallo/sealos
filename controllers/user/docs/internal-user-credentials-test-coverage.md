@@ -137,7 +137,7 @@ the current client test primarily exercises `200`.
 
 The following controller tests now cover:
 
-- `controllers/wiring_p1_test.go`: `TestInternalUserSetupWithManagerDefaultsAndWatches`,
+- `controllers/controller_wiring_test.go`: `TestInternalUserSetupWithManagerDefaultsAndWatches`,
   `TestInternalUserMapManagedInternalUserFiltersTypesAndLabels`,
   `TestCredentialLeaseSetupWithManagerDefaultsScannerPredicatesAndMapping`,
   `TestCredentialLeaseSetupWithManagerReturnsScannerRegistrationError`,
@@ -148,7 +148,7 @@ The following controller tests now cover:
 
 The following Broker tests now cover:
 
-- `pkg/broker/p1_test.go`: `TestNewServerNormalizesDefaultsAndRejectsInvalidConfiguration`,
+- `pkg/broker/server_behavior_test.go`: `TestNewServerNormalizesDefaultsAndRejectsInvalidConfiguration`,
   `TestNewServerRejectsNonFiniteAndNegativeRateLimits`,
   `TestHandlerBypassesHealthzAndAuditsRejectedRequests`,
   `TestAuthenticateHTTPValidatesBearerPrincipalIssuerAndSourceIP`,
@@ -169,10 +169,10 @@ The following adapter tests now cover:
   endpoint validation, and the absence of token/kubeconfig fields.
 - `Notifier` in `pkg/approvaladapter/adapter_test.go`:
   `TestNotifierContractSupportsCancellationDeliveryErrorsRetriesAndReferenceOnlyMetadata`.
-- `ApprovalSource` in `pkg/approvaladapter/mock/p1_test.go`:
+- `ApprovalSource` in `pkg/approvaladapter/mock/approval_processing_test.go`:
   `TestMockSourceRejectsNotFoundMalformedOversizedAndAPIErrorResponses`; the
   authoritative target fixture remains `TestProcessApprovalUsesAuthoritativeTarget`.
-- `mock.Poll` and `processApproval` in `pkg/approvaladapter/mock/p1_test.go`:
+- `mock.Poll` and `processApproval` in `pkg/approvaladapter/mock/approval_processing_test.go`:
   `TestMockProcessApprovalPropagatesSourceApproverNotifierErrorsAndCancellation`,
   `TestMockPollHandlesClosedEmptyChannelsAndRetriesRepeatedApprovalCodes`, and
   `TestMockPollCancellationStopsAnInFlightApproval`.

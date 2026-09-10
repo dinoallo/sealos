@@ -116,7 +116,7 @@ P0 断言必须包括：不调用 TokenRequest、不读取 Secret data。reconci
 
 以下定向测试现已覆盖：
 
-- `controllers/wiring_p1_test.go`：`TestInternalUserSetupWithManagerDefaultsAndWatches`、
+- `controllers/controller_wiring_test.go`：`TestInternalUserSetupWithManagerDefaultsAndWatches`、
   `TestInternalUserMapManagedInternalUserFiltersTypesAndLabels`、
   `TestCredentialLeaseSetupWithManagerDefaultsScannerPredicatesAndMapping`、
   `TestCredentialLeaseSetupWithManagerReturnsScannerRegistrationError`、
@@ -127,7 +127,7 @@ P0 断言必须包括：不调用 TokenRequest、不读取 Secret data。reconci
 
 以下 Broker 测试现已覆盖：
 
-- `pkg/broker/p1_test.go`：`TestNewServerNormalizesDefaultsAndRejectsInvalidConfiguration`、
+- `pkg/broker/server_behavior_test.go`：`TestNewServerNormalizesDefaultsAndRejectsInvalidConfiguration`、
   `TestNewServerRejectsNonFiniteAndNegativeRateLimits`、
   `TestHandlerBypassesHealthzAndAuditsRejectedRequests`、
   `TestAuthenticateHTTPValidatesBearerPrincipalIssuerAndSourceIP`、
@@ -160,10 +160,10 @@ P0 断言必须包括：不调用 TokenRequest、不读取 Secret data。reconci
   错误、endpoint 校验，以及序列化请求不包含 token/kubeconfig 字段。
 - `pkg/approvaladapter/adapter_test.go` 的 `Notifier`：
   `TestNotifierContractSupportsCancellationDeliveryErrorsRetriesAndReferenceOnlyMetadata`。
-- `pkg/approvaladapter/mock/p1_test.go` 的 `ApprovalSource`：
+- `pkg/approvaladapter/mock/approval_processing_test.go` 的 `ApprovalSource`：
   `TestMockSourceRejectsNotFoundMalformedOversizedAndAPIError`；权威 target fixture 仍为
   `TestProcessApprovalUsesAuthoritativeTarget`。
-- `pkg/approvaladapter/mock/p1_test.go` 的 `mock.Poll`、`processApproval`：
+- `pkg/approvaladapter/mock/approval_processing_test.go` 的 `mock.Poll`、`processApproval`：
   `TestMockProcessApprovalPropagatesSourceApproverNotifierErrorsAndCancellation`、
   `TestMockPollHandlesClosedEmptyChannelsAndRetriesRepeatedApprovalCodes` 和
   `TestMockPollCancellationStopsAnInFlightApproval`。
