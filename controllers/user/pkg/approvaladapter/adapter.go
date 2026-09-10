@@ -27,6 +27,7 @@ import (
 	"time"
 	"unicode"
 
+	userv1 "github.com/labring/sealos/controllers/user/api/v1"
 	"github.com/labring/sealos/controllers/user/pkg/broker"
 )
 
@@ -34,11 +35,14 @@ import (
 // approval source after an approved event. Form is the JSON-encoded
 // approval form value whose schema depends on the source system.
 type ApprovalInstance struct {
-	InstanceCode string
-	ApprovalCode string
-	Status       string
-	InitiatorID  string
-	Form         string
+	InstanceCode        string
+	ApprovalCode        string
+	Status              string
+	InitiatorID         string
+	Target              userv1.Identity
+	RequestedTTLSeconds int64
+	ApprovalReason      string
+	Form                string
 }
 
 // ApprovalSource fetches authoritative approval data. Implementations must

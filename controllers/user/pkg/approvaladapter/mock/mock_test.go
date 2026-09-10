@@ -17,12 +17,12 @@ limitations under the License.
 package mock
 
 import (
-	"net/smtp"
 	"context"
 	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/smtp"
 	"strings"
 	"testing"
 	"time"
@@ -118,6 +118,12 @@ func TestMockSourceFetchesApprovedInstance(t *testing.T) {
 	if instance.InitiatorID != "alice" {
 		t.Fatalf("InitiatorID = %q, want %q", instance.InitiatorID, "alice")
 	}
+	if instance.Target != (userv1.Identity{Issuer: mockIssuer, Subject: "alice"}) {
+		t.Fatalf("Target = %#v, want mock target", instance.Target)
+	}
+	if instance.RequestedTTLSeconds != 1800 || instance.ApprovalReason != "testing" {
+		t.Fatalf("authoritative request fields = ttl %d reason %q", instance.RequestedTTLSeconds, instance.ApprovalReason)
+	}
 
 	// Verify form JSON round-trips correctly.
 	var form map[string]any
@@ -127,6 +133,63 @@ func TestMockSourceFetchesApprovedInstance(t *testing.T) {
 	if form["reason"] != "incident" {
 		t.Fatalf("form.reason = %v, want %v", form["reason"], "incident")
 	}
+}
+
+func TestProcessApprovalUsesAuthoritativeTarget(t *testing.T) {
+	mockExt := NewMockServer()
+	extURL := mockExt.Start()
+	defer mockExt.Close()
+
+	code := mockExt.CreateApproval(CreateApprovalRequest{
+		ApprovalCode:   "authoritative-target",
+		InitiatorID:    "approval-operator",
+		TargetSubject:  "credential-target",
+		RequestedTTL:   1200,
+		Reason:         "authoritative reason",
+		InitiatorEmail: "approval-operator@example.internal",
+	})
+	if err := mockExt.ApproveApproval(code); err != nil {
+		t.Fatal(err)
+	}
+
+	approver := &capturingApprover{response: broker.ApprovalResponse{
+		ApprovalID:        code,
+		ApprovalReference: "r1.authoritative-reference",
+		Profile:           userv1.ClusterOpsWriteProfile,
+	}}
+	notifier := &capturingNotifier{}
+	if err := processApproval(context.Background(), NewMockSource(extURL), approver, notifier, code); err != nil {
+		t.Fatal(err)
+	}
+	if len(approver.records) != 1 {
+		t.Fatalf("approval records = %d, want 1", len(approver.records))
+	}
+	record := approver.records[0]
+	if record.Target != (userv1.Identity{Issuer: mockIssuer, Subject: "credential-target"}) || record.RequestedTTLSeconds != 1200 || record.ApprovalReason != "authoritative reason" {
+		t.Fatalf("approval record = %#v, want authoritative target and fields", record)
+	}
+	if len(notifier.notifications) != 1 || notifier.notifications[0].Recipient != "credential-target@example.internal" {
+		t.Fatalf("notifications = %#v, want target recipient", notifier.notifications)
+	}
+}
+
+type capturingApprover struct {
+	records  []broker.ApprovalRecord
+	response broker.ApprovalResponse
+}
+
+func (a *capturingApprover) Approve(_ context.Context, record broker.ApprovalRecord) (broker.ApprovalResponse, error) {
+	a.records = append(a.records, record)
+	return a.response, nil
+}
+
+type capturingNotifier struct {
+	notifications []approvaladapter.Notification
+}
+
+func (n *capturingNotifier) Notify(_ context.Context, notification approvaladapter.Notification) error {
+	n.notifications = append(n.notifications, notification)
+	return nil
 }
 
 // TestMockSourceRejectsNonApproved verifies that GetInstance returns an error

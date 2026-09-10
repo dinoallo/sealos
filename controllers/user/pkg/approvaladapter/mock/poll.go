@@ -22,7 +22,6 @@ import (
 	"log"
 	"time"
 
-	userv1 "github.com/labring/sealos/controllers/user/api/v1"
 	"github.com/labring/sealos/controllers/user/pkg/approvaladapter"
 	"github.com/labring/sealos/controllers/user/pkg/broker"
 )
@@ -72,23 +71,28 @@ func processApproval(ctx context.Context, source approvaladapter.ApprovalSource,
 	if err != nil {
 		return fmt.Errorf("fetch instance %s: %w", instanceCode, err)
 	}
-	// In a real adapter the TTL and reason would be extracted from the
-	// instance form fields. The mock uses sensible defaults.
-	ttl := int64(1800)
-	reason := "approved via mock external system"
-	target := instance.InitiatorID
+	if instance.Target.Issuer == "" || instance.Target.Subject == "" {
+		return fmt.Errorf("approval instance %s has no authoritative target", instanceCode)
+	}
+	if instance.RequestedTTLSeconds <= 0 {
+		return fmt.Errorf("approval instance %s has no valid authoritative TTL", instanceCode)
+	}
+	if instance.ApprovalReason == "" {
+		return fmt.Errorf("approval instance %s has no authoritative reason", instanceCode)
+	}
+	target := instance.Target
 
-	userEmail, err := source.GetUserEmail(ctx, target)
+	userEmail, err := source.GetUserEmail(ctx, target.Subject)
 	if err != nil {
-		return fmt.Errorf("resolve email for %s: %w", target, err)
+		return fmt.Errorf("resolve email for %s: %w", target.Subject, err)
 	}
 
 	// Submit to the Broker (approveradapter.BrokerHTTPClient).
 	response, err := approver.Approve(ctx, broker.ApprovalRecord{
 		ApprovalID:          instance.InstanceCode,
-		Target:              userv1.Identity{Issuer: "https://mock-issuer.example", Subject: target},
-		RequestedTTLSeconds: ttl,
-		ApprovalReason:      reason,
+		Target:              target,
+		RequestedTTLSeconds: instance.RequestedTTLSeconds,
+		ApprovalReason:      instance.ApprovalReason,
 	})
 	if err != nil {
 		return fmt.Errorf("submit approval to broker: %w", err)
@@ -102,7 +106,7 @@ func processApproval(ctx context.Context, source approvaladapter.ApprovalSource,
 		Profile:           response.Profile,
 		ExpiresAt:         response.ApprovalExpiresAt,
 	}); err != nil {
-		return fmt.Errorf("notify user %s: %w", userEmail, err)
+		return fmt.Errorf("notify user %s: %w", target.Subject, err)
 	}
 
 	log.Printf("mock poll: processed %s -> reference %s", instanceCode, response.ApprovalReference)

@@ -24,8 +24,11 @@ import (
 	"net/http"
 	"time"
 
+	userv1 "github.com/labring/sealos/controllers/user/api/v1"
 	"github.com/labring/sealos/controllers/user/pkg/approvaladapter"
 )
+
+const mockIssuer = "https://mock-issuer.example"
 
 // MockSource is an ApprovalSource that reads from a MockServer over HTTP.
 // It implements the approvaladapter.ApprovalSource interface and is intended
@@ -68,11 +71,14 @@ func (s *MockSource) GetInstance(ctx context.Context, instanceCode string) (appr
 	}
 	formJSON, _ := json.Marshal(mockApp.Form)
 	return approvaladapter.ApprovalInstance{
-		InstanceCode: mockApp.ID,
-		ApprovalCode: mockApp.ApprovalCode,
-		Status:       string(mockApp.Status),
-		InitiatorID:  mockApp.InitiatorID,
-		Form:         string(formJSON),
+		InstanceCode:        mockApp.ID,
+		ApprovalCode:        mockApp.ApprovalCode,
+		Status:              string(mockApp.Status),
+		InitiatorID:         mockApp.InitiatorID,
+		Target:              userv1.Identity{Issuer: mockIssuer, Subject: mockApp.TargetSubject},
+		RequestedTTLSeconds: mockApp.RequestedTTL,
+		ApprovalReason:      mockApp.Reason,
+		Form:                string(formJSON),
 	}, nil
 }
 
