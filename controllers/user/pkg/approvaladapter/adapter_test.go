@@ -2,6 +2,8 @@ package approvaladapter
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
 
@@ -75,4 +77,81 @@ func TestValidReference(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestNotifierContractSupportsCancellationDeliveryErrorsRetriesAndReferenceOnlyMetadata(t *testing.T) {
+	notification := Notification{
+		Recipient:         "alice@example.internal",
+		ApprovalID:        "approval-1",
+		ApprovalReference: "r1.reference",
+		Profile:           "cluster-ops-write.v1",
+	}
+
+	t.Run("cancellation is propagated", func(t *testing.T) {
+		notifier := &contractNotifier{respectContext: true}
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		if err := notifier.Notify(ctx, notification); !errors.Is(err, context.Canceled) {
+			t.Fatalf("Notify() error = %v, want context.Canceled", err)
+		}
+		if len(notifier.notifications) != 0 {
+			t.Fatalf("canceled notification was recorded: %#v", notifier.notifications)
+		}
+	})
+
+	t.Run("delivery error is returned", func(t *testing.T) {
+		wantErr := errors.New("delivery unavailable")
+		notifier := &contractNotifier{err: wantErr}
+		if err := notifier.Notify(context.Background(), notification); !errors.Is(err, wantErr) {
+			t.Fatalf("Notify() error = %v, want %v", err, wantErr)
+		}
+	})
+
+	t.Run("retry keeps reference-only metadata", func(t *testing.T) {
+		notifier := &contractNotifier{failures: 1}
+		if err := notifier.Notify(context.Background(), notification); err == nil {
+			t.Fatal("first delivery unexpectedly succeeded")
+		}
+		if err := notifier.Notify(context.Background(), notification); err != nil {
+			t.Fatal(err)
+		}
+		if len(notifier.notifications) != 1 || notifier.notifications[0] != notification {
+			t.Fatalf("notifications = %#v, want one reference-only retry result", notifier.notifications)
+		}
+		encoded, err := json.Marshal(notifier.notifications[0])
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, secret := range []string{"token", "kubeconfig", "secretData", "privateKey"} {
+			if strings.Contains(strings.ToLower(string(encoded)), strings.ToLower(secret)) {
+				t.Fatalf("notification contains credential field %q: %s", secret, encoded)
+			}
+		}
+	})
+}
+
+type contractNotifier struct {
+	notifications  []Notification
+	err            error
+	failures       int
+	respectContext bool
+}
+
+func (n *contractNotifier) Notify(ctx context.Context, notification Notification) error {
+	if n.respectContext {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		default:
+		}
+	}
+	if n.failures > 0 {
+		n.failures--
+		return errors.New("transient delivery failure")
+	}
+	if n.err != nil {
+		return n.err
+	}
+	n.notifications = append(n.notifications, notification)
+	return nil
 }

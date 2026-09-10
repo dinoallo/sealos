@@ -17,6 +17,7 @@ limitations under the License.
 package mock
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -62,9 +63,26 @@ func (s *MockSource) GetInstance(ctx context.Context, instanceCode string) (appr
 	if resp.StatusCode != http.StatusOK {
 		return approvaladapter.ApprovalInstance{}, fmt.Errorf("mock source: HTTP %d", resp.StatusCode)
 	}
+	const maxResponseBytes = 64 * 1024
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes+1))
+	if err != nil {
+		return approvaladapter.ApprovalInstance{}, fmt.Errorf("mock source: read response: %w", err)
+	}
+	if len(body) > maxResponseBytes {
+		return approvaladapter.ApprovalInstance{}, fmt.Errorf("mock source: response is too large")
+	}
 	var mockApp MockApproval
-	if err := json.NewDecoder(io.LimitReader(resp.Body, 64*1024)).Decode(&mockApp); err != nil {
+	decoder := json.NewDecoder(bytes.NewReader(body))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&mockApp); err != nil {
 		return approvaladapter.ApprovalInstance{}, fmt.Errorf("mock source: decode: %w", err)
+	}
+	var extra any
+	if err := decoder.Decode(&extra); err != io.EOF {
+		if err == nil {
+			return approvaladapter.ApprovalInstance{}, fmt.Errorf("mock source: response contains more than one JSON value")
+		}
+		return approvaladapter.ApprovalInstance{}, fmt.Errorf("mock source: decode trailing response: %w", err)
 	}
 	if mockApp.Status != StatusApproved {
 		return approvaladapter.ApprovalInstance{}, fmt.Errorf("mock source: %s is %s, not approved", instanceCode, mockApp.Status)

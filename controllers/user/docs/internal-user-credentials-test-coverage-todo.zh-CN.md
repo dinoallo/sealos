@@ -1,6 +1,6 @@
 # 内部用户凭证测试覆盖 TODO
 
-状态：P0 已完成；P1 和验收后续工作仍开放。此清单根据
+状态：P0 和 P1 确定性测试覆盖已完成；验收后续工作仍开放。此清单根据
 [`internal-user-credentials-test-coverage.md`](internal-user-credentials-test-coverage.md) 整理。
 
 更新时间：2026-09-10。
@@ -80,37 +80,37 @@
 
 ### Controller 装配和 scanner
 
-- [ ] 覆盖 `InternalUserReconciler.SetupWithManager` 的默认值、recorder 初始化，以及
+- [x] 覆盖 `InternalUserReconciler.SetupWithManager` 的默认值、recorder 初始化，以及
   InternalUser/ServiceAccount/ClusterRoleBinding watches。
-- [ ] 覆盖 `mapManagedInternalUser` 的缺 label、有效 label 和无关对象。
-- [ ] 覆盖 `CredentialLeaseReconciler.SetupWithManager` 的默认值、scanner 注册失败、namespace predicate、
+- [x] 覆盖 `mapManagedInternalUser` 的缺 label、有效 label 和无关对象。
+- [x] 覆盖 `CredentialLeaseReconciler.SetupWithManager` 的默认值、scanner 注册失败、namespace predicate、
   managed-resource predicate 和 scan channel mapping。
-- [ ] 覆盖 `mapManagedLease`、`mapInternalUserToLeases` 的空 label、错误对象类型、target identity 匹配、
+- [x] 覆盖 `mapManagedLease`、`mapInternalUserToLeases` 的空 label、错误对象类型、target identity 匹配、
   list 失败和 namespace 保留。
-- [ ] 扩展 scanner 测试，覆盖 cancellation、list failure、事件 channel 满载和零/负 interval。
+- [x] 扩展 scanner 测试，覆盖 cancellation、list failure、事件 channel 满载和零/负 interval。
 
 ### Broker 配置和 HTTP 行为
 
-- [ ] 覆盖 `NewServer`/`normalizeConfig` 的必需依赖和字段、默认值、NaN/Inf/负 rate limit、非法 source-IP
+- [x] 覆盖 `NewServer`/`normalizeConfig` 的必需依赖和字段、默认值、NaN/Inf/负 rate limit、非法 source-IP
   policy 和仅允许 HTTPS 的 cluster server，并验证返回对象已应用默认值。
-- [ ] 覆盖 `Handler` 的 health-check bypass、凭证产生路径的 audit 失败响应抑制、最终 audit status/result
+- [x] 覆盖 `Handler` 的 health-check bypass、凭证产生路径的 audit 失败响应抑制、最终 audit status/result
   和 source IP。
-- [ ] 覆盖 `authenticateHTTP` 的重复 Authorization header、Bearer 解析、非法 principal、禁止 issuer 和
+- [x] 覆盖 `authenticateHTTP` 的重复 Authorization header、Bearer 解析、非法 principal、禁止 issuer 和
   source-IP 拒绝。
-- [ ] 覆盖 `handleLease` 的非法 path、GET/revoke method、NotFound/API error、requester/admin 授权、幂等
+- [x] 覆盖 `handleLease` 的非法 path、GET/revoke method、NotFound/API error、requester/admin 授权、幂等
   revoke 和 audit 字段。
-- [ ] 覆盖 `waitPrepared`、`validatePrepared`、`markConsumed`、`markIssued`、`revoke` 的 timeout、取消、
+- [x] 覆盖 `waitPrepared`、`validatePrepared`、`markConsumed`、`markIssued`、`revoke` 的 timeout、取消、
   NotFound/API error、conflict、stable/temporary reference 和并发更新。
-- [ ] 扩展 `SourceIPPolicy` 测试，覆盖 IPv4/IPv6、host:port 和裸地址、重复/带空格 header、nil CIDR 和
+- [x] 扩展 `SourceIPPolicy` 测试，覆盖 IPv4/IPv6、host:port 和裸地址、重复/带空格 header、nil CIDR 和
   CIDR 边界。
 
 ### 审批适配器接口
 
-- [ ] 扩展 `Notifier` 契约测试，覆盖取消、通知错误、重复通知重试，以及只包含 reference 和非敏感元数据。
+- [x] 扩展 `Notifier` 契约测试，覆盖取消、通知错误、重复通知重试，以及只包含 reference 和非敏感元数据。
   适配器边界使用内存 test double；协议相关测试归属于实际选用的具体通知实现。
-- [ ] 扩展 `ApprovalSource` 测试，覆盖 not-found、非 APPROVED、格式错误、超大响应和 API error；验证生产
+- [x] 扩展 `ApprovalSource` 测试，覆盖 not-found、非 APPROVED、格式错误、超大响应和 API error；验证生产
   source 使用权威 instance 数据，而不是 callback 字段。
-- [ ] 扩展 `mock.Poll`/`processApproval` 测试，覆盖 source/approver/notifier 错误、取消 context、关闭/空
+- [x] 扩展 `mock.Poll`/`processApproval` 测试，覆盖 source/approver/notifier 错误、取消 context、关闭/空
   channel 和 retry。
 - [x] 增加 `InitiatorID != TargetSubject` fixture。要么从权威数据解析 target，要么明确记录并测试为什么
   initiator 就是 target；不能让这个契约保持隐含状态。
@@ -132,10 +132,10 @@
 
 - [ ] 增加独立 acceptance-tagged 测试，使用 envtest/Kubernetes 和真实 `KubernetesTokenIssuer`；测试 harness
   不得读取 Secret data 或持久化返回 token。
-- [ ] 每完成一批 P0，运行 controller、scanner、Broker 和 approval adapter 定向测试。
-- [ ] 并发和重试测试完成后，对 Broker 和 adapter package 运行 `go test -race`。
+- [x] 每完成一批 P0，运行 controller、scanner、Broker 和 approval adapter 定向测试。
+- [x] 并发和重试测试完成后，对 Broker 和 adapter package 运行 `go test -race`。
 - [ ] 修复现有 envtest/etcd、default namespace 和历史 fixture 问题后，重新运行 `go test ./...`。
-- [ ] 在测试覆盖缺口文档中补充已完成的测试名称和命令。
+- [x] 在测试覆盖缺口文档中补充已完成的测试名称和命令。
 - [ ] 只有对应的测试集群或真实外部系统证据存在时，才更新验收文档；单元/集成测试完成不等同于现场验收证据。
 
 ## 验证
@@ -150,7 +150,16 @@ go test ./pkg/approvaladapter -run '^TestBrokerHTTPClient' -count=1 -v
 go test ./pkg/approvaladapter/mock -run '^(TestApprovalAdapterToBrokerServerE2E|TestProcessApprovalUsesAuthoritativeTarget)' -count=1 -v
 ```
 
-这些命令不覆盖现场验收证据或剩余 P1 场景。
+这些命令不覆盖现场验收证据。P1 确定性测试另外通过以下命令验证：
+
+```sh
+go test ./controllers -run 'Test(InternalUserSetup|InternalUserMap|CredentialLeaseSetup|CredentialLeaseMap|CredentialLeaseScanner)' -count=1 -v
+go test ./controllers/internalcredentialstest ./pkg/broker ./pkg/approvaladapter ./pkg/approvaladapter/mock -count=1
+go test -race ./pkg/broker ./pkg/approvaladapter ./pkg/approvaladapter/mock -count=1
+```
+
+这些命令均通过。剩余未勾选项目仅属于验收或发布门禁：envtest/Kubernetes、现场外部系统证据和完整
+`go test ./...` 测试套件。
 
 ## 推荐顺序
 

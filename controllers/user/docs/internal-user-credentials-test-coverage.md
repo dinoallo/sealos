@@ -1,7 +1,7 @@
 # Internal User Credentials Test Coverage Gaps
 
-Status: scan record. This document records test coverage that should be added;
-it is not an acceptance report and does not imply that the listed cases pass.
+Status: P0 and P1 deterministic coverage added; acceptance follow-ups remain
+open. This document is not an acceptance report.
 
 Last scanned: 2026-09-10.
 
@@ -73,8 +73,9 @@ TokenIssuer and LogAuditSink interface cases. Their completion state and
 commands are tracked in
 [`internal-user-credentials-test-coverage-todo.md`](internal-user-credentials-test-coverage-todo.md).
 It also adds the HTTP `201` BrokerHTTPClient contract, the
-initiator/target-different fixture, and the real Broker Handler E2E. Live
-acceptance evidence and the P1 cases remain open.
+initiator/target-different fixture, the real Broker Handler E2E, and the P1
+wiring, configuration, HTTP, state-helper, source-IP, Notifier, ApprovalSource,
+and mock Poll/processApproval cases. Live acceptance evidence remains open.
 
 This is useful baseline coverage, but it leaves important state transitions and
 cross-component contracts untested. A broad acceptance result should not be
@@ -134,63 +135,63 @@ the current client test primarily exercises `200`.
 
 ### InternalUser and CredentialLease wiring
 
-Add focused tests for:
+The following controller tests now cover:
 
-- `InternalUserReconciler.SetupWithManager`: default namespaces/role, recorder
-  initialization, and the InternalUser, ServiceAccount, and ClusterRoleBinding
-  watch registrations.
-- `InternalUserReconciler.mapManagedInternalUser`: missing label, valid label,
-  and unrelated object cases.
-- `CredentialLeaseReconciler.SetupWithManager`: default configuration, scanner
-  registration failure, namespace predicate, managed-resource predicates, and
-  scan channel mapping.
-- `mapManagedLease` and `mapInternalUserToLeases`: empty labels, wrong object
-  type, target identity matching, list failures, and namespace preservation.
-- Scanner cancellation, list failure, full event channel, and zero/negative
-  interval behavior. The current scanner tests prove emission and missed-watch
-  recovery, but not these failure and backpressure paths.
+- `controllers/wiring_p1_test.go`: `TestInternalUserSetupWithManagerDefaultsAndWatches`,
+  `TestInternalUserMapManagedInternalUserFiltersTypesAndLabels`,
+  `TestCredentialLeaseSetupWithManagerDefaultsScannerPredicatesAndMapping`,
+  `TestCredentialLeaseSetupWithManagerReturnsScannerRegistrationError`,
+  `TestCredentialLeaseMapInternalUserToLeasesMatchesIdentityAndPreservesNamespace`,
+  and `TestCredentialLeaseScannerHandlesCancellationListFailureFullChannelAndDefaultIntervals`.
 
 ### Broker configuration and HTTP behavior
 
-Add tests for:
+The following Broker tests now cover:
 
-- `NewServer`/`normalizeConfig`: every required dependency and field, default
-  values, NaN/Inf/negative rate limits, invalid source-IP policy, and HTTPS-only
-  cluster server. Verify that defaults are applied to the returned server.
-- `Handler`: health checks bypass authentication/audit/rate limiting, audit
-  failure suppresses the buffered response for all credential-producing paths,
-  and audit events contain the final status/result and source IP.
-- `authenticateHTTP`: duplicate Authorization headers, case-insensitive Bearer
-  scheme, malformed bearer values, invalid principal, disallowed issuer, and
-  source-IP rejection.
-- `handleLease`: malformed paths, GET/revoke method matrix, not-found and API
-  errors, requester versus admin authorization, idempotent revoke, and audit
-  fields.
-- `waitPrepared`, `validatePrepared`, `markConsumed`, `markIssued`, and
-  `revoke`: timeout, cancellation, NotFound/API errors, conflict, stable versus
-  temporary reference shape, and concurrent update behavior.
-- `SourceIPPolicy`: IPv4/IPv6, host:port and bare remote addresses, duplicate or
-  whitespace-padded trusted headers, nil CIDR entries, and boundaries at the
-  allowed CIDRs.
+- `pkg/broker/p1_test.go`: `TestNewServerNormalizesDefaultsAndRejectsInvalidConfiguration`,
+  `TestNewServerRejectsNonFiniteAndNegativeRateLimits`,
+  `TestHandlerBypassesHealthzAndAuditsRejectedRequests`,
+  `TestAuthenticateHTTPValidatesBearerPrincipalIssuerAndSourceIP`,
+  `TestHandleLeaseMethodsAuthorizationErrorsAndIdempotentRevoke`,
+  `TestBrokerLeaseStateHelpersCoverTimeoutCancellationReferencesAndCAS`,
+  `TestBrokerLeaseStateHelpersHandleAPIErrorsAndConcurrentCAS`, and
+  `TestSourceIPPolicySupportsIPv4IPv6AddressFormsNilCIDRsAndBoundaries`.
 
 ### Approval adapter interfaces
 
-Add tests for:
+The following adapter tests now cover:
 
-- `BrokerHTTPClient`: HTTP `201`, non-JSON/unknown response fields, oversized
-  response, request cancellation, transport error, endpoint path/query/fragment
-  validation, and no token/kubeconfig fields in the serialized request.
-- `Notifier`: context cancellation, delivery error propagation, retry-safe
-  repeated notifications, and reference-only notification metadata. Use an
-  in-memory test double at the adapter boundary; each concrete notifier owns
-  tests for its delivery protocol.
-- `ApprovalSource`: not-found, non-APPROVED, malformed, oversized, and API
-  error responses. A production source must be tested to use authoritative
-  instance data rather than callback-supplied target, TTL, or reason.
-- `mock.Poll` and `processApproval`: source/approver/notifier errors, canceled
-  context, closed/empty channels, and retry behavior. Add a fixture with
-  `InitiatorID != TargetSubject`; either map the target from the authoritative
-  form or document why the initiator is intentionally the target.
+- `pkg/approvaladapter/client_test.go`: `TestBrokerHTTPClientAcceptsCreatedResponse`,
+  `TestBrokerHTTPClientRejectsInvalidResponses`,
+  `TestBrokerHTTPClientPropagatesCancellationAndTransportErrors`, and
+  `TestBrokerHTTPClientSubmitsOnlyApprovalRecord` cover HTTP `201`, malformed or
+  unknown responses, oversized responses, cancellation, transport errors,
+  endpoint validation, and the absence of token/kubeconfig fields.
+- `Notifier` in `pkg/approvaladapter/adapter_test.go`:
+  `TestNotifierContractSupportsCancellationDeliveryErrorsRetriesAndReferenceOnlyMetadata`.
+- `ApprovalSource` in `pkg/approvaladapter/mock/p1_test.go`:
+  `TestMockSourceRejectsNotFoundMalformedOversizedAndAPIErrorResponses`; the
+  authoritative target fixture remains `TestProcessApprovalUsesAuthoritativeTarget`.
+- `mock.Poll` and `processApproval` in `pkg/approvaladapter/mock/p1_test.go`:
+  `TestMockProcessApprovalPropagatesSourceApproverNotifierErrorsAndCancellation`,
+  `TestMockPollHandlesClosedEmptyChannelsAndRetriesRepeatedApprovalCodes`, and
+  `TestMockPollCancellationStopsAnInFlightApproval`.
+
+The adapter boundary uses an in-memory Notifier test double. Protocol-specific
+delivery tests remain the responsibility of the selected concrete notifier.
+
+## P1 Verification
+
+The P1 tests were run from `controllers/user` with:
+
+```sh
+go test ./controllers -run 'Test(InternalUserSetup|InternalUserMap|CredentialLeaseSetup|CredentialLeaseMap|CredentialLeaseScanner)' -count=1 -v
+go test ./controllers/internalcredentialstest ./pkg/broker ./pkg/approvaladapter ./pkg/approvaladapter/mock -count=1
+go test -race ./pkg/broker ./pkg/approvaladapter ./pkg/approvaladapter/mock -count=1
+```
+
+These commands pass. Envtest/Kubernetes, live external-system evidence, and
+the complete `go test ./...` release check remain separate acceptance gates.
 
 ## Recommended End-To-End Test
 

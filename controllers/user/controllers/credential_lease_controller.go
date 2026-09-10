@@ -107,12 +107,6 @@ func (r *CredentialLeaseReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		r.Now = time.Now
 	}
 
-	leasePredicate := predicate.NewPredicateFuncs(func(obj client.Object) bool {
-		return obj.GetNamespace() == r.BrokerNamespace
-	})
-	managedLease := predicate.NewPredicateFuncs(func(obj client.Object) bool {
-		return obj.GetLabels()[userv1.ManagedByLabel] == credentialLeaseControllerName
-	})
 	scanEvents := make(chan event.GenericEvent, 1024)
 	if err := mgr.Add(&credentialLeaseScanner{
 		Client:          r.Client,
@@ -124,19 +118,35 @@ func (r *CredentialLeaseReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		return fmt.Errorf("add CredentialLease periodic scanner: %w", err)
 	}
 	return ctrl.NewControllerManagedBy(mgr).
-		For(&userv1.CredentialLease{}, builder.WithPredicates(leasePredicate)).
+		For(&userv1.CredentialLease{}, builder.WithPredicates(credentialLeaseNamespacePredicate(r.BrokerNamespace))).
 		Watches(&userv1.InternalUser{}, handler.EnqueueRequestsFromMapFunc(r.mapInternalUserToLeases)).
-		Watches(&corev1.Secret{}, handler.EnqueueRequestsFromMapFunc(r.mapManagedLease), builder.WithPredicates(managedLease)).
-		Watches(&corev1.ServiceAccount{}, handler.EnqueueRequestsFromMapFunc(r.mapManagedLease), builder.WithPredicates(managedLease)).
-		Watches(&rbacv1.ClusterRoleBinding{}, handler.EnqueueRequestsFromMapFunc(r.mapManagedLease), builder.WithPredicates(managedLease)).
-		WatchesRawSource(source.Channel(scanEvents, handler.EnqueueRequestsFromMapFunc(func(_ context.Context, obj client.Object) []reconcile.Request {
-			lease, ok := obj.(*userv1.CredentialLease)
-			if !ok || lease.Namespace != r.BrokerNamespace {
-				return nil
-			}
-			return []reconcile.Request{{NamespacedName: types.NamespacedName{Namespace: lease.Namespace, Name: lease.Name}}}
-		}))).
+		Watches(&corev1.Secret{}, handler.EnqueueRequestsFromMapFunc(r.mapManagedLease), builder.WithPredicates(credentialLeaseManagedResourcePredicate())).
+		Watches(&corev1.ServiceAccount{}, handler.EnqueueRequestsFromMapFunc(r.mapManagedLease), builder.WithPredicates(credentialLeaseManagedResourcePredicate())).
+		Watches(&rbacv1.ClusterRoleBinding{}, handler.EnqueueRequestsFromMapFunc(r.mapManagedLease), builder.WithPredicates(credentialLeaseManagedResourcePredicate())).
+		WatchesRawSource(source.Channel(scanEvents, handler.EnqueueRequestsFromMapFunc(credentialLeaseScanEventMapper(r.BrokerNamespace)))).
 		Complete(r)
+}
+
+func credentialLeaseNamespacePredicate(namespace string) predicate.Predicate {
+	return predicate.NewPredicateFuncs(func(obj client.Object) bool {
+		return obj.GetNamespace() == namespace
+	})
+}
+
+func credentialLeaseManagedResourcePredicate() predicate.Predicate {
+	return predicate.NewPredicateFuncs(func(obj client.Object) bool {
+		return obj.GetLabels()[userv1.ManagedByLabel] == credentialLeaseControllerName
+	})
+}
+
+func credentialLeaseScanEventMapper(namespace string) handler.MapFunc {
+	return func(_ context.Context, obj client.Object) []reconcile.Request {
+		lease, ok := obj.(*userv1.CredentialLease)
+		if !ok || lease.Namespace != namespace {
+			return nil
+		}
+		return []reconcile.Request{{NamespacedName: types.NamespacedName{Namespace: lease.Namespace, Name: lease.Name}}}
+	}
 }
 
 type credentialLeaseScanner struct {
@@ -187,7 +197,16 @@ func (s *credentialLeaseScanner) scan(ctx context.Context) {
 }
 
 func (r *CredentialLeaseReconciler) mapManagedLease(_ context.Context, obj client.Object) []reconcile.Request {
-	name := obj.GetLabels()[userv1.CredentialLeaseLabel]
+	switch obj.(type) {
+	case *corev1.Secret, *corev1.ServiceAccount, *rbacv1.ClusterRoleBinding:
+	default:
+		return nil
+	}
+	labels := obj.GetLabels()
+	if labels[userv1.ManagedByLabel] != credentialLeaseControllerName {
+		return nil
+	}
+	name := labels[userv1.CredentialLeaseLabel]
 	if name == "" {
 		return nil
 	}

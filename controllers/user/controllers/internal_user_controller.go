@@ -88,18 +88,30 @@ func (r *InternalUserReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		r.BaseRoleName = internalcredentials.BaseReadonlyRoleName
 	}
 
-	managedInternalUser := predicate.NewPredicateFuncs(func(obj client.Object) bool {
-		return obj.GetLabels()[userv1.ManagedByLabel] == internalUserControllerName
-	})
 	return ctrl.NewControllerManagedBy(mgr).
 		For(&userv1.InternalUser{}).
-		Watches(&corev1.ServiceAccount{}, handler.EnqueueRequestsFromMapFunc(r.mapManagedInternalUser), builder.WithPredicates(managedInternalUser)).
-		Watches(&rbacv1.ClusterRoleBinding{}, handler.EnqueueRequestsFromMapFunc(r.mapManagedInternalUser), builder.WithPredicates(managedInternalUser)).
+		Watches(&corev1.ServiceAccount{}, handler.EnqueueRequestsFromMapFunc(r.mapManagedInternalUser), builder.WithPredicates(internalUserManagedResourcePredicate())).
+		Watches(&rbacv1.ClusterRoleBinding{}, handler.EnqueueRequestsFromMapFunc(r.mapManagedInternalUser), builder.WithPredicates(internalUserManagedResourcePredicate())).
 		Complete(r)
 }
 
+func internalUserManagedResourcePredicate() predicate.Predicate {
+	return predicate.NewPredicateFuncs(func(obj client.Object) bool {
+		return obj.GetLabels()[userv1.ManagedByLabel] == internalUserControllerName
+	})
+}
+
 func (r *InternalUserReconciler) mapManagedInternalUser(_ context.Context, obj client.Object) []reconcile.Request {
-	name := obj.GetLabels()[userv1.InternalUserLabel]
+	switch obj.(type) {
+	case *corev1.ServiceAccount, *rbacv1.ClusterRoleBinding:
+	default:
+		return nil
+	}
+	labels := obj.GetLabels()
+	if labels[userv1.ManagedByLabel] != internalUserControllerName {
+		return nil
+	}
+	name := labels[userv1.InternalUserLabel]
 	if name == "" {
 		return nil
 	}

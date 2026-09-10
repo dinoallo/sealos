@@ -1,6 +1,6 @@
 # 内部用户凭证测试覆盖缺口
 
-状态：扫描归档。本文件记录建议补充的测试，不是验收报告；列出的项目不代表已经通过。
+状态：P0 和 P1 确定性测试覆盖已补充；验收后续工作仍开放。本文件不是验收报告。
 
 最近扫描：2026-09-10。
 
@@ -57,8 +57,9 @@
 CredentialLease 场景、internal approval 和 elevated redeem 的 P0 负向场景，以及
 Kubernetes TokenIssuer 和 LogAuditSink 接口场景。完成状态和执行命令统一记录在
 [`internal-user-credentials-test-coverage-todo.md`](internal-user-credentials-test-coverage-todo.md)。
-此外还增加了 HTTP `201` BrokerHTTPClient 契约、initiator/target 不同的 fixture 和真实
-Broker Handler E2E。现场验收证据及 P1 场景仍然开放。
+此外还增加了 HTTP `201` BrokerHTTPClient 契约、initiator/target 不同的 fixture、真实
+Broker Handler E2E，以及 P1 装配、配置、HTTP、状态 helper、source-IP、Notifier、ApprovalSource
+和 mock Poll/processApproval 场景。现场验收证据仍然开放。
 
 这些覆盖提供了良好基础，但仍缺少重要状态转换和跨组件契约。广义的验收结果不能替代下面的
 确定性测试。
@@ -113,21 +114,27 @@ P0 断言必须包括：不调用 TokenRequest、不读取 Secret data。reconci
 
 ### InternalUser 和 CredentialLease 装配
 
-增加以下定向测试：
+以下定向测试现已覆盖：
 
-- `InternalUserReconciler.SetupWithManager`：默认 namespace/role、recorder 初始化，以及
-  InternalUser、ServiceAccount、ClusterRoleBinding watch 注册。
-- `InternalUserReconciler.mapManagedInternalUser`：缺 label、有效 label 和无关对象。
-- `CredentialLeaseReconciler.SetupWithManager`：默认配置、scanner 注册失败、namespace
-  predicate、managed-resource predicate 和 scan channel mapping。
-- `mapManagedLease`、`mapInternalUserToLeases`：空 label、错误对象类型、target identity 匹配、
-  list 失败和 namespace 保留。
-- scanner 的 cancellation、list failure、事件 channel 满载和零/负 interval。当前 scanner 测试
-  证明了发事件和 missed-watch 恢复，但没有覆盖这些错误和 backpressure 路径。
+- `controllers/wiring_p1_test.go`：`TestInternalUserSetupWithManagerDefaultsAndWatches`、
+  `TestInternalUserMapManagedInternalUserFiltersTypesAndLabels`、
+  `TestCredentialLeaseSetupWithManagerDefaultsScannerPredicatesAndMapping`、
+  `TestCredentialLeaseSetupWithManagerReturnsScannerRegistrationError`、
+  `TestCredentialLeaseMapInternalUserToLeasesMatchesIdentityAndPreservesNamespace` 和
+  `TestCredentialLeaseScannerHandlesCancellationListFailureFullChannelAndDefaultIntervals`。
 
 ### Broker 配置和 HTTP 行为
 
-增加以下测试：
+以下 Broker 测试现已覆盖：
+
+- `pkg/broker/p1_test.go`：`TestNewServerNormalizesDefaultsAndRejectsInvalidConfiguration`、
+  `TestNewServerRejectsNonFiniteAndNegativeRateLimits`、
+  `TestHandlerBypassesHealthzAndAuditsRejectedRequests`、
+  `TestAuthenticateHTTPValidatesBearerPrincipalIssuerAndSourceIP`、
+  `TestHandleLeaseMethodsAuthorizationErrorsAndIdempotentRevoke`、
+  `TestBrokerLeaseStateHelpersCoverTimeoutCancellationReferencesAndCAS`、
+  `TestBrokerLeaseStateHelpersHandleAPIErrorsAndConcurrentCAS` 和
+  `TestSourceIPPolicySupportsIPv4IPv6AddressFormsNilCIDRsAndBoundaries`。
 
 - `NewServer`/`normalizeConfig`：每个必需依赖和字段、默认值、NaN/Inf/负 rate limit、非法
   source-IP policy 和仅允许 HTTPS 的 cluster server，并验证返回的 server 已应用默认值。
@@ -144,17 +151,37 @@ P0 断言必须包括：不调用 TokenRequest、不读取 Secret data。reconci
 
 ### 审批适配器接口
 
-增加以下测试：
+以下 adapter 测试现已覆盖：
 
-- `BrokerHTTPClient`：HTTP `201`、非 JSON/未知响应字段、超大响应、request cancellation、传输错误、
-  endpoint path/query/fragment 校验，以及序列化请求不包含 token/kubeconfig 字段。
-- `Notifier`：context cancellation、通知错误传递、可安全重试的重复通知，以及只包含 reference
-  和非敏感元数据的通知。适配器边界使用内存 test double；具体通知实现自行负责其协议测试。
-- `ApprovalSource`：not-found、非 APPROVED、格式错误、超大响应和 API error。生产 source 必须验证
-  使用权威 instance 数据，而不是 callback 提供的 target、TTL 或 reason。
-- `mock.Poll`、`processApproval`：source/approver/notifier 错误、取消 context、关闭/空 channel 和
-  retry 行为。增加 `InitiatorID != TargetSubject` fixture；或者从权威表单读取 target，或者在文档中
-  说明为何发起人就是目标用户。
+- `pkg/approvaladapter/client_test.go` 的 `BrokerHTTPClient`：
+  `TestBrokerHTTPClientAcceptsCreatedResponse`、`TestBrokerHTTPClientRejectsInvalidResponses`、
+  `TestBrokerHTTPClientPropagatesCancellationAndTransportErrors` 和
+  `TestBrokerHTTPClientSubmitsOnlyApprovalRecord` 覆盖 HTTP `201`、错误/未知/超大响应、取消、传输
+  错误、endpoint 校验，以及序列化请求不包含 token/kubeconfig 字段。
+- `pkg/approvaladapter/adapter_test.go` 的 `Notifier`：
+  `TestNotifierContractSupportsCancellationDeliveryErrorsRetriesAndReferenceOnlyMetadata`。
+- `pkg/approvaladapter/mock/p1_test.go` 的 `ApprovalSource`：
+  `TestMockSourceRejectsNotFoundMalformedOversizedAndAPIError`；权威 target fixture 仍为
+  `TestProcessApprovalUsesAuthoritativeTarget`。
+- `pkg/approvaladapter/mock/p1_test.go` 的 `mock.Poll`、`processApproval`：
+  `TestMockProcessApprovalPropagatesSourceApproverNotifierErrorsAndCancellation`、
+  `TestMockPollHandlesClosedEmptyChannelsAndRetriesRepeatedApprovalCodes` 和
+  `TestMockPollCancellationStopsAnInFlightApproval`。
+
+适配器边界使用内存 Notifier test double；协议相关的投递测试归属于实际选用的具体通知实现。
+
+## P1 验证
+
+以下命令均在 `controllers/user` 目录执行并通过：
+
+```sh
+go test ./controllers -run 'Test(InternalUserSetup|InternalUserMap|CredentialLeaseSetup|CredentialLeaseMap|CredentialLeaseScanner)' -count=1 -v
+go test ./controllers/internalcredentialstest ./pkg/broker ./pkg/approvaladapter ./pkg/approvaladapter/mock -count=1
+go test -race ./pkg/broker ./pkg/approvaladapter ./pkg/approvaladapter/mock -count=1
+```
+
+这些命令不包含 envtest/Kubernetes、现场外部系统证据或完整 `go test ./...` 发布检查；这些仍是独立
+验收门禁。
 
 ## 推荐端到端测试
 

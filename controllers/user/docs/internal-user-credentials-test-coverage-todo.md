@@ -1,6 +1,6 @@
 # Internal User Credentials Test Coverage TODO
 
-Status: P0 complete; P1 and acceptance follow-ups remain open. This checklist is derived from
+Status: P0 and P1 deterministic coverage complete; acceptance follow-ups remain open. This checklist is derived from
 [`internal-user-credentials-test-coverage.md`](internal-user-credentials-test-coverage.md).
 
 Last updated: 2026-09-10.
@@ -115,47 +115,47 @@ remaining unchecked items are intentionally still open.
 
 ### Controller wiring and scanner
 
-- [ ] Cover `InternalUserReconciler.SetupWithManager` defaults, recorder
+- [x] Cover `InternalUserReconciler.SetupWithManager` defaults, recorder
   initialization, and InternalUser/ServiceAccount/ClusterRoleBinding watches.
-- [ ] Cover `mapManagedInternalUser` for missing labels, valid labels, and
+- [x] Cover `mapManagedInternalUser` for missing labels, valid labels, and
   unrelated objects.
-- [ ] Cover `CredentialLeaseReconciler.SetupWithManager` defaults, scanner
+- [x] Cover `CredentialLeaseReconciler.SetupWithManager` defaults, scanner
   registration failure, namespace predicates, managed-resource predicates, and
   scan-channel mapping.
-- [ ] Cover `mapManagedLease` and `mapInternalUserToLeases` for empty labels,
+- [x] Cover `mapManagedLease` and `mapInternalUserToLeases` for empty labels,
   wrong object types, matching target identity, list failure, and namespace
   preservation.
-- [ ] Extend scanner tests for cancellation, list failure, full event channel,
+- [x] Extend scanner tests for cancellation, list failure, full event channel,
   and zero/negative interval behavior.
 
 ### Broker configuration and HTTP behavior
 
-- [ ] Cover `NewServer`/`normalizeConfig` required dependencies and fields,
+- [x] Cover `NewServer`/`normalizeConfig` required dependencies and fields,
   defaults, NaN/Inf/negative rate limits, invalid source-IP policy, and
   HTTPS-only cluster server. Verify defaults on the returned server.
-- [ ] Cover `Handler` health-check bypass, audit failure response suppression
+- [x] Cover `Handler` health-check bypass, audit failure response suppression
   for credential-producing paths, final audit status/result, and source IP.
-- [ ] Cover duplicate Authorization headers, Bearer parsing, invalid
+- [x] Cover duplicate Authorization headers, Bearer parsing, invalid
   principals, disallowed issuers, and source-IP rejection in
   `authenticateHTTP`.
-- [ ] Cover `handleLease` malformed paths, GET/revoke methods, NotFound/API
+- [x] Cover `handleLease` malformed paths, GET/revoke methods, NotFound/API
   errors, requester/admin authorization, idempotent revoke, and audit fields.
-- [ ] Cover timeout, cancellation, NotFound/API errors, conflicts, stable versus
+- [x] Cover timeout, cancellation, NotFound/API errors, conflicts, stable versus
   temporary references, and concurrent updates in `waitPrepared`,
   `validatePrepared`, `markConsumed`, `markIssued`, and `revoke`.
-- [ ] Extend `SourceIPPolicy` tests for IPv4/IPv6, host:port and bare addresses,
+- [x] Extend `SourceIPPolicy` tests for IPv4/IPv6, host:port and bare addresses,
   duplicate/whitespace-padded headers, nil CIDRs, and CIDR boundaries.
 
 ### Approval adapter interfaces
 
-- [ ] Extend `Notifier` contract tests for cancellation, delivery errors,
+- [x] Extend `Notifier` contract tests for cancellation, delivery errors,
   repeated notification retry, and reference-only metadata. Use an in-memory
   test double at the adapter boundary; protocol-specific tests belong to the
   selected concrete notifier implementation.
-- [ ] Extend `ApprovalSource` tests for not-found, non-APPROVED, malformed,
+- [x] Extend `ApprovalSource` tests for not-found, non-APPROVED, malformed,
   oversized, and API-error responses. Verify a production source uses
   authoritative instance data rather than callback fields.
-- [ ] Extend `mock.Poll`/`processApproval` tests for source/approver/notifier
+- [x] Extend `mock.Poll`/`processApproval` tests for source/approver/notifier
   errors, canceled context, closed/empty channels, and retries.
 - [x] Add a fixture with `InitiatorID != TargetSubject`. Resolve the target from
   authoritative data, or explicitly document and test why the initiator is the
@@ -186,13 +186,13 @@ remaining unchecked items are intentionally still open.
 - [ ] Add a separate acceptance-tagged test using envtest/Kubernetes and the
   real `KubernetesTokenIssuer`; never read Secret data or persist the returned
   token in the test harness.
-- [ ] Run the focused controller, scanner, Broker, and approval adapter tests
+- [x] Run the focused controller, scanner, Broker, and approval adapter tests
   after each P0 batch.
-- [ ] Run `go test -race` for Broker and adapter packages after concurrency and
+- [x] Run `go test -race` for Broker and adapter packages after concurrency and
   retry tests are added.
 - [ ] Rerun `go test ./...` after existing envtest/etcd, default-namespace,
   and legacy fixture failures are fixed.
-- [ ] Update the coverage gap document with completed test names and commands.
+- [x] Update the coverage gap document with completed test names and commands.
 - [ ] Update acceptance documents only when the corresponding test-cluster or
   live external-system evidence exists; unit/integration completion alone is
   not live acceptance evidence.
@@ -210,7 +210,17 @@ go test ./pkg/approvaladapter/mock -run '^(TestApprovalAdapterToBrokerServerE2E|
 ```
 
 These commands run from `controllers/user`. They do not cover live acceptance
-evidence or the remaining P1 cases.
+evidence. P1 deterministic coverage was additionally verified with:
+
+```sh
+go test ./controllers -run 'Test(InternalUserSetup|InternalUserMap|CredentialLeaseSetup|CredentialLeaseMap|CredentialLeaseScanner)' -count=1 -v
+go test ./controllers/internalcredentialstest ./pkg/broker ./pkg/approvaladapter ./pkg/approvaladapter/mock -count=1
+go test -race ./pkg/broker ./pkg/approvaladapter ./pkg/approvaladapter/mock -count=1
+```
+
+These commands pass. The remaining unchecked items are acceptance-only or
+release-gate follow-ups: envtest/Kubernetes, live external-system evidence,
+and the complete `go test ./...` suite.
 
 ## Recommended Order
 
