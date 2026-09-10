@@ -18,9 +18,9 @@ limitations under the License.
 // ApprovalSource for testing the approval adapter interfaces end-to-end.
 //
 // Use MockServer to simulate an external approval API, then wire
-// MockSource (or a custom source) with approveradapter.BrokerHTTPClient
-// and approveradapter.EmailNotifier to exercise the full approval flow
-// without a real external system or SMTP relay.
+// MockSource (or a custom source) with approvaladapter.BrokerHTTPClient
+// and any approvaladapter.Notifier implementation to exercise the full
+// approval flow without a real external system or notification service.
 package mock
 
 import (

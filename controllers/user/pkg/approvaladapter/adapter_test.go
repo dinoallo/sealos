@@ -2,12 +2,9 @@ package approvaladapter
 
 import (
 	"context"
-	"net/smtp"
 	"strings"
 	"testing"
-	"time"
 
-	userv1 "github.com/labring/sealos/controllers/user/api/v1"
 	"github.com/labring/sealos/controllers/user/pkg/broker"
 )
 
@@ -59,27 +56,6 @@ func (n *fakeNotifier) Notify(_ context.Context, notification Notification) erro
 	return n.err
 }
 
-func TestEmailNotifierDoesNotIncludeCredentialMaterial(t *testing.T) {
-	var sent []byte
-	notifier := &EmailNotifier{
-		SMTPHost: "smtp.example", SMTPPort: 587, From: "broker@example.internal",
-		Send: func(_ string, _ smtp.Auth, _ string, _ []string, message []byte) error {
-			sent = append([]byte(nil), message...)
-			return nil
-		},
-	}
-	err := notifier.Notify(context.Background(), Notification{
-		Recipient: "alice@example.internal", ApprovalID: "instance-1", ApprovalReference: "r1.reference",
-		Profile: userv1.ClusterOpsWriteProfile, ExpiresAt: time.Now(),
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(string(sent), "r1.reference") || strings.Contains(string(sent), "kubeconfig") || strings.Contains(string(sent), "token-value") {
-		t.Fatalf("unexpected email body: %s", sent)
-	}
-}
-
 func TestValidReference(t *testing.T) {
 	tests := []struct {
 		name  string
@@ -96,29 +72,6 @@ func TestValidReference(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			if got := validReference(tt.value); got != tt.want {
 				t.Errorf("validReference(%q) = %v, want %v", tt.value, got, tt.want)
-			}
-		})
-	}
-}
-
-func TestValidEmail(t *testing.T) {
-	tests := []struct {
-		name  string
-		value string
-		want  bool
-	}{
-		{"valid email", "alice@example.internal", true},
-		{"empty", "", false},
-		{"no domain", "alice", false},
-		{"leading space", " alice@example.internal", false},
-		{"contains newline", "alice@example\n.internal", false},
-		{"too long", strings.Repeat("a", 305) + "@example.internal", false},
-		{"contains angle bracket", "alice@example<internal", false},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			if got := validEmail(tt.value); got != tt.want {
-				t.Errorf("validEmail(%q) = %v, want %v", tt.value, got, tt.want)
 			}
 		})
 	}

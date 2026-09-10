@@ -106,8 +106,8 @@
 
 ### 审批适配器接口
 
-- [ ] 扩展 `EmailNotifier` 测试，覆盖取消、非法地址/reference、subject header injection、默认 subject、
-  SMTP auth 配置、sender 错误和重复通知重试；捕获邮件只能包含 reference 和非敏感元数据。
+- [ ] 扩展 `Notifier` 契约测试，覆盖取消、通知错误、重复通知重试，以及只包含 reference 和非敏感元数据。
+  适配器边界使用内存 test double；协议相关测试归属于实际选用的具体通知实现。
 - [ ] 扩展 `ApprovalSource` 测试，覆盖 not-found、非 APPROVED、格式错误、超大响应和 API error；验证生产
   source 使用权威 instance 数据，而不是 callback 字段。
 - [ ] 扩展 `mock.Poll`/`processApproval` 测试，覆盖 source/approver/notifier 错误、取消 context、关闭/空
@@ -118,8 +118,8 @@
 ## P0 集成测试
 
 - [x] 增加 `TestApprovalAdapterToBrokerServerE2E`，建议放在 `pkg/approvaladapter/mock` 或独立 adapter 集成包。
-  复用 `MockServer`、`MockSource`、`BrokerHTTPClient` 和 `EmailNotifier`，但让 client 通过 TLS 调用真实
-  `broker.Server.Handler()`。
+  复用 `MockServer`、`MockSource`、`BrokerHTTPClient` 和内存 `Notifier` test double，但让 client 通过 TLS
+  调用真实 `broker.Server.Handler()`。
 - [x] 使用由 `InternalClientCA` 签发的客户端证书，验证真实 internal mTLS 认证。
 - [x] 验证外部审批查询、Broker `201`、`AwaitingRedemption` lease 持久化、幂等重试和只返回 reference 的响应。
 - [x] 使用同一个 fake client 运行真实 `CredentialLeaseReconciler`，验证 `Prepared` 状态、资源 reference、

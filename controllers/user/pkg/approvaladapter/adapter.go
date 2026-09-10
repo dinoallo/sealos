@@ -17,7 +17,7 @@ limitations under the License.
 // Package approvaladapter defines the interfaces for translating external
 // approval events into Broker approval records. Implementations supply an
 // ApprovalSource and wire it to an Approver and Notifier. The package
-// provides reusable BrokerHTTPClient (Approver) and EmailNotifier
+// provides reusable BrokerHTTPClient (Approver) and optional EmailNotifier
 // (Notifier) implementations.
 package approvaladapter
 

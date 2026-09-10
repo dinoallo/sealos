@@ -22,7 +22,6 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"net/smtp"
 	"strings"
 	"testing"
 	"time"
@@ -214,10 +213,10 @@ func TestMockSourceRejectsNonApproved(t *testing.T) {
 
 // TestIntegrationFullPipeline exercises the real approval adapter interfaces
 // end-to-end using the mock external approval system, a mock Broker server,
-// and a captured EmailNotifier.
+// and an in-memory Notifier.
 //
 // This test demonstrates how a custom ApprovalSource would wire into the
-// approval adapter: MockSource -> BrokerHTTPClient -> EmailNotifier.
+// approval adapter: MockSource -> BrokerHTTPClient -> Notifier.
 func TestIntegrationFullPipeline(t *testing.T) {
 	// 1. Start the mock external approval system.
 	mockExt := NewMockServer()
@@ -257,16 +256,9 @@ func TestIntegrationFullPipeline(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// 4. Wire EmailNotifier with a captured sender.
-	var sentEmail []byte
-	notifier := &approvaladapter.EmailNotifier{
-		SMTPHost: "mock-smtp.example", SMTPPort: 587,
-		From: "broker@example.internal",
-		Send: func(_ string, _ smtp.Auth, _ string, _ []string, message []byte) error {
-			sentEmail = append([]byte(nil), message...)
-			return nil
-		},
-	}
+	// 4. Wire an in-memory notifier. A deployment can provide any
+	// notification implementation that satisfies the interface.
+	notifier := &capturingNotifier{}
 
 	// 5. Create and approve an approval in the mock external system.
 	code := mockExt.CreateApproval(CreateApprovalRequest{
@@ -324,16 +316,22 @@ func TestIntegrationFullPipeline(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// 9. Verify the email contains the reference but no credential material.
-	if !strings.Contains(string(sentEmail), response.ApprovalReference) {
-		t.Fatalf("email missing reference: %s", sentEmail)
+	// 9. Verify the notification contains the reference but no credential
+	// material.
+	if len(notifier.notifications) != 1 || notifier.notifications[0].ApprovalReference != response.ApprovalReference {
+		t.Fatalf("notifications = %#v, want approval reference %q", notifier.notifications, response.ApprovalReference)
 	}
-	if strings.Contains(string(sentEmail), "kubeconfig") {
-		t.Fatalf("email leaks kubeconfig: %s", sentEmail)
+	notificationJSON, err := json.Marshal(notifier.notifications[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, forbidden := range []string{"token", "kubeconfig", "secretData", "privateKey"} {
+		if strings.Contains(strings.ToLower(string(notificationJSON)), strings.ToLower(forbidden)) {
+			t.Fatalf("notification contains forbidden field %q: %s", forbidden, notificationJSON)
+		}
 	}
 
-	t.Logf("Integration test passed: code=%s reference=%s email=%d bytes",
-		code, response.ApprovalReference, len(sentEmail))
+	t.Logf("Integration test passed: code=%s reference=%s", code, response.ApprovalReference)
 }
 
 // TestPollProcessesApprovalViaChannel verifies that the Poll loop correctly
@@ -361,15 +359,7 @@ func TestPollProcessesApprovalViaChannel(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	var sentEmail []byte
-	notifier := &approvaladapter.EmailNotifier{
-		SMTPHost: "mock-smtp.example", SMTPPort: 587,
-		From: "broker@example.internal",
-		Send: func(_ string, _ smtp.Auth, _ string, _ []string, message []byte) error {
-			sentEmail = append([]byte(nil), message...)
-			return nil
-		},
-	}
+	notifier := &capturingNotifier{}
 
 	// Create + approve an approval programmatically.
 	code := mockExt.CreateApproval(CreateApprovalRequest{
@@ -393,11 +383,11 @@ func TestPollProcessesApprovalViaChannel(t *testing.T) {
 	// Use a short interval so the loop doesn't block.
 	Poll(ctx, source, approver, notifier, 100*time.Millisecond, codes)
 
-	// Verify the email was sent.
-	if len(sentEmail) == 0 {
-		t.Fatal("poll did not send notification email")
+	// Verify the notification was delivered.
+	if len(notifier.notifications) != 1 {
+		t.Fatalf("notifications = %d, want 1", len(notifier.notifications))
 	}
-	if !strings.Contains(string(sentEmail), "r1.poll-test-ref") {
-		t.Fatalf("email missing reference: %s", sentEmail)
+	if notifier.notifications[0].ApprovalReference != "r1.poll-test-ref" {
+		t.Fatalf("notification reference = %q, want %q", notifier.notifications[0].ApprovalReference, "r1.poll-test-ref")
 	}
 }

@@ -13,14 +13,14 @@
 - [`broker.Server`](../pkg/broker/server.go)、其 HTTP 接口，以及
   `Authenticator`、`TokenIssuer`、`AuditSink` 接口
 - [`ApprovalSource`](../pkg/approvaladapter/adapter.go)、`Approver`、`Notifier`、
-  `BrokerHTTPClient`、`EmailNotifier` 和 mock external approval system
+  `BrokerHTTPClient` 和 mock external approval system
 
 缺口按证据类型区分：
 
 - 单元测试：使用 fake client 确定性验证分支或 helper。
 - HTTP 契约测试：验证 handler 边界的状态码、请求/响应结构、认证和敏感信息处理。
 - 集成测试：进程内组合真实组件，只在外部系统边界使用 test double。
-- 验收测试：依赖真实 Kubernetes、OIDC、外部审批系统或 SMTP。
+- 验收测试：依赖真实 Kubernetes、OIDC、外部审批系统或通知服务。
 
 ## 总结
 
@@ -31,7 +31,7 @@
 2. 为 `CredentialLeaseReconciler` 增加稳定 lease 路径、Issued 过期路径和
    consumed response-loss 路径的直接测试。
 3. 将适配器测试中的 mock Broker handler 换成真实的 `broker.Server.Handler()`，增加一条
-   HTTP 集成测试；mock external approval system 和捕获邮件的 sender 仍然可以复用。
+   HTTP 集成测试；复用 mock external approval system 和内存 `Notifier` test double。
 4. 增加 identity 绑定、reference 重放、Prepared 资源校验、TokenRequest 结果校验、状态
    更新失败和 internal mTLS 认证的负向测试。
 5. 增加发起人和目标不同的 fixture。当前 mock pipeline 把 `ApprovalInstance.InitiatorID`
@@ -51,7 +51,7 @@
 - `pkg/approvaladapter/mock/mock_test.go`：mock 外部审批生命周期、source 查询、适配器
   pipeline 和 poll 处理。
 - `pkg/approvaladapter/client_test.go`、`adapter_test.go`：HTTPS endpoint 校验、approval
-  payload 过滤、reference/email 校验，以及邮件不包含凭证材料。
+  payload 过滤和 reference 校验；mock pipeline 测试通过通用 `Notifier` 接口验证通知交付。
 
 扫描之后，当前 worktree 已增加并验证 InternalUser 生命周期/错误套件、六个 P0
 CredentialLease 场景、internal approval 和 elevated redeem 的 P0 负向场景，以及
@@ -148,9 +148,8 @@ P0 断言必须包括：不调用 TokenRequest、不读取 Secret data。reconci
 
 - `BrokerHTTPClient`：HTTP `201`、非 JSON/未知响应字段、超大响应、request cancellation、传输错误、
   endpoint path/query/fragment 校验，以及序列化请求不包含 token/kubeconfig 字段。
-- `EmailNotifier`：context cancellation、非法 recipient/from/reference、subject header injection、
-  默认 subject、SMTP authentication 配置、sender 错误传递和可安全重试的重复通知。捕获邮件只能
-  包含 reference 和元数据。
+- `Notifier`：context cancellation、通知错误传递、可安全重试的重复通知，以及只包含 reference
+  和非敏感元数据的通知。适配器边界使用内存 test double；具体通知实现自行负责其协议测试。
 - `ApprovalSource`：not-found、非 APPROVED、格式错误、超大响应和 API error。生产 source 必须验证
   使用权威 instance 数据，而不是 callback 提供的 target、TTL 或 reason。
 - `mock.Poll`、`processApproval`：source/approver/notifier 错误、取消 context、关闭/空 channel 和
@@ -174,7 +173,7 @@ MockSource -> mock.Poll/processApproval -> BrokerHTTPClient
                                              v
                                   fake client + lease reconciler
                                              |
-                                        EmailNotifier
+                                    Notifier (test double)
 ```
 
 建议名称：`TestApprovalAdapterToBrokerServerE2E`。
@@ -190,7 +189,7 @@ MockSource -> mock.Poll/processApproval -> BrokerHTTPClient
    资源结构正确，ownership labels 正确，ServiceAccount automount 关闭，Secret data 为空并记录 UID。
 5. 用 static authenticated target 和 recording `TokenIssuer` 调用真实 elevated redeem endpoint，断言
    只调用一次 token，状态为 `Issued`，重放不会再次调用或返回凭证。
-6. 捕获 `EmailNotifier` 输出，断言包含相同 reference，不包含 token、kubeconfig 或 Secret data。
+6. 捕获 `Notifier` 输入，断言包含相同 reference，不包含 token、kubeconfig 或 Secret data。
 7. 换成不同 subject 再兑换，断言在调用 TokenIssuer 前被拒绝。
 
 第二条带 acceptance tag 的测试可以进一步替换 fake client 和 recording issuer，使用 envtest/Kubernetes
@@ -203,7 +202,7 @@ API 及真实 `KubernetesTokenIssuer`。测试 harness 不应读取 Secret data�
 2. 增加 Broker 负向/状态/mTLS 测试和 `201 Created` client 契约测试。
 3. 增加 mapping、scanner、配置、audit、TokenIssuer 和 notifier 边界测试。
 4. 增加使用真实 Broker handler 的 `TestApprovalAdapterToBrokerServerE2E`。
-5. 将真实外部审批/SMTP 和完整集群证据作为独立验收测试；不要让它们成为确定性单元测试的前置条件。
+5. 将真实外部审批/通知服务和完整集群证据作为独立验收测试；不要让它们成为确定性单元测试的前置条件。
 
 ## 验证基线和限制
 

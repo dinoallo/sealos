@@ -14,8 +14,7 @@ The scan covers:
 - [`broker.Server`](../pkg/broker/server.go), its HTTP endpoints, and the
   `Authenticator`, `TokenIssuer`, and `AuditSink` interfaces
 - [`ApprovalSource`](../pkg/approvaladapter/adapter.go), `Approver`,
-  `Notifier`, `BrokerHTTPClient`, `EmailNotifier`, and the mock external
-  approval system
+  `Notifier`, `BrokerHTTPClient`, and the mock external approval system
 
 The gaps are classified by the kind of evidence they provide:
 
@@ -24,7 +23,8 @@ The gaps are classified by the kind of evidence they provide:
   secret-handling behavior at a handler boundary.
 - Integration: multiple real components in one process, with test doubles only
   at external boundaries.
-- Acceptance: a live Kubernetes, OIDC, external approval, or SMTP dependency.
+- Acceptance: a live Kubernetes, OIDC, external approval, or notification
+  dependency.
 
 ## Executive Summary
 
@@ -37,7 +37,7 @@ The highest-value additions are:
    consumed-response-loss path in `CredentialLeaseReconciler`.
 3. Replace the approval adapter test's mock Broker handler with the real
    `broker.Server.Handler()` in one HTTP integration test. Keep the mock
-   external approval system and captured mail sender.
+   external approval system and an in-memory `Notifier` test double.
 4. Add negative tests around identity binding, reference replay, prepared
    resource validation, TokenRequest result validation, status failures, and
    internal mTLS authentication.
@@ -63,8 +63,8 @@ Existing focused tests include:
 - `pkg/approvaladapter/mock/mock_test.go`: mock external approval lifecycle,
   source lookup, adapter pipeline, and poll processing.
 - `pkg/approvaladapter/client_test.go` and `adapter_test.go`: HTTPS endpoint
-  validation, approval payload filtering, reference/email validation, and
-  credential-material exclusion from mail.
+  validation, approval payload filtering, and reference validation. The mock
+  pipeline tests exercise delivery through the generic `Notifier` interface.
 
 Since this scan, the current worktree adds and verifies the dedicated
 InternalUser lifecycle/error suite, the six P0 CredentialLease cases, the P0
@@ -180,10 +180,10 @@ Add tests for:
 - `BrokerHTTPClient`: HTTP `201`, non-JSON/unknown response fields, oversized
   response, request cancellation, transport error, endpoint path/query/fragment
   validation, and no token/kubeconfig fields in the serialized request.
-- `EmailNotifier`: context cancellation, invalid recipient/from/reference,
-  header injection in subject, default subject, SMTP authentication setup,
-  sender error propagation, and retry-safe repeated notifications. Captured
-  mail should contain the reference and metadata only.
+- `Notifier`: context cancellation, delivery error propagation, retry-safe
+  repeated notifications, and reference-only notification metadata. Use an
+  in-memory test double at the adapter boundary; each concrete notifier owns
+  tests for its delivery protocol.
 - `ApprovalSource`: not-found, non-APPROVED, malformed, oversized, and API
   error responses. A production source must be tested to use authoritative
   instance data rather than callback-supplied target, TTL, or reason.
@@ -209,7 +209,7 @@ MockSource -> mock.Poll/processApproval -> BrokerHTTPClient
                                              v
                                   fake client + lease reconciler
                                              |
-                                      EmailNotifier
+                                  Notifier (test double)
 ```
 
 Suggested name: `TestApprovalAdapterToBrokerServerE2E`.
@@ -231,7 +231,7 @@ The test should:
 5. Call the real elevated redeem endpoint with a static authenticated target
    and recording `TokenIssuer`; assert one token call, `Issued` status, and no
    second call or credential response on replay.
-6. Capture the `EmailNotifier` output and assert that it contains the same
+6. Capture the `Notifier` input and assert that it contains the same
    reference and no token, kubeconfig, or Secret data.
 7. Repeat the redeem with a different subject and assert rejection before
    TokenIssuer invocation.
@@ -248,9 +248,9 @@ read Secret data or persist the returned token in the test harness.
 3. Add mapping, scanner, configuration, audit, TokenIssuer, and notifier edge
    tests.
 4. Add `TestApprovalAdapterToBrokerServerE2E` using the real Broker handler.
-5. Keep live external approval/SMTP and full cluster evidence as separate
-   acceptance tests. Do not make them prerequisites for deterministic unit
-   tests.
+5. Keep live external approval/notification-provider and full cluster
+   evidence as separate acceptance tests. Do not make them prerequisites for
+   deterministic unit tests.
 
 ## Verification Baseline And Limitation
 

@@ -30,7 +30,6 @@ import (
 	"math/big"
 	"net/http"
 	"net/http/httptest"
-	"net/smtp"
 	"strings"
 	"sync"
 	"testing"
@@ -174,13 +173,7 @@ func TestApprovalAdapterToBrokerServerE2E(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	mail := &e2eMailCapture{}
-	notifier := &approvaladapter.EmailNotifier{
-		SMTPHost: "mock-smtp.example",
-		SMTPPort: 587,
-		From:     "broker@example.internal",
-		Send:     mail.Send,
-	}
+	notifier := &e2eNotifierCapture{}
 	if err := processApproval(context.Background(), source, approver, notifier, approvalCode); err != nil {
 		t.Fatal(err)
 	}
@@ -226,8 +219,9 @@ func TestApprovalAdapterToBrokerServerE2E(t *testing.T) {
 			t.Fatalf("approval response contains forbidden field %q: %s", forbidden, encodedResponse)
 		}
 	}
-	if message := string(mail.Message()); !strings.Contains(message, reference) || !strings.Contains(message, target.Subject+"@example.internal") {
-		t.Fatalf("notification = %s", message)
+	notifications := notifier.Notifications()
+	if len(notifications) != 1 || notifications[0].ApprovalReference != reference || notifications[0].Recipient != target.Subject+"@example.internal" {
+		t.Fatalf("notifications = %#v, want reference %q and target recipient", notifications, reference)
 	}
 
 	approvalAudit := findAuditEvent(audit.Events(), "approve_elevated")
@@ -291,10 +285,13 @@ func TestApprovalAdapterToBrokerServerE2E(t *testing.T) {
 		t.Fatalf("lease while TokenIssuer is blocked = %#v, want Prepared with consumed marker", prepared.Status)
 	}
 	assertPreparedE2EResources(t, leaseClient, prepared, targetUser.Name)
-	mailMessage := string(mail.Message())
+	notificationJSON, err := json.Marshal(notifications[0])
+	if err != nil {
+		t.Fatal(err)
+	}
 	for _, secret := range []string{"e2e-token-value", "kubeconfig", "e2e-secret-uid"} {
-		if strings.Contains(mailMessage, secret) {
-			t.Fatalf("notification contains sensitive value %q: %s", secret, mailMessage)
+		if strings.Contains(string(notificationJSON), secret) {
+			t.Fatalf("notification contains sensitive value %q: %s", secret, notificationJSON)
 		}
 	}
 	tokenIssuer.Release()
@@ -507,22 +504,22 @@ func findAuditEvent(events []broker.AuditEvent, operation string) *broker.AuditE
 	return nil
 }
 
-type e2eMailCapture struct {
-	mu      sync.Mutex
-	message []byte
+type e2eNotifierCapture struct {
+	mu            sync.Mutex
+	notifications []approvaladapter.Notification
 }
 
-func (m *e2eMailCapture) Send(_ string, _ smtp.Auth, _ string, _ []string, message []byte) error {
+func (m *e2eNotifierCapture) Notify(_ context.Context, notification approvaladapter.Notification) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	m.message = append([]byte(nil), message...)
+	m.notifications = append(m.notifications, notification)
 	return nil
 }
 
-func (m *e2eMailCapture) Message() []byte {
+func (m *e2eNotifierCapture) Notifications() []approvaladapter.Notification {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	return append([]byte(nil), m.message...)
+	return append([]approvaladapter.Notification(nil), m.notifications...)
 }
 
 func e2eClientCertificate(t *testing.T) (*x509.CertPool, tls.Certificate) {

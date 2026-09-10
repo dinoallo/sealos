@@ -148,10 +148,10 @@ remaining unchecked items are intentionally still open.
 
 ### Approval adapter interfaces
 
-- [ ] Extend `EmailNotifier` tests for cancellation, invalid addresses and
-  reference, subject header injection, default subject, SMTP auth setup,
-  sender errors, and repeated notification retry. Captured mail must contain
-  only the reference and non-secret metadata.
+- [ ] Extend `Notifier` contract tests for cancellation, delivery errors,
+  repeated notification retry, and reference-only metadata. Use an in-memory
+  test double at the adapter boundary; protocol-specific tests belong to the
+  selected concrete notifier implementation.
 - [ ] Extend `ApprovalSource` tests for not-found, non-APPROVED, malformed,
   oversized, and API-error responses. Verify a production source uses
   authoritative instance data rather than callback fields.
@@ -165,8 +165,9 @@ remaining unchecked items are intentionally still open.
 
 - [x] Add `TestApprovalAdapterToBrokerServerE2E`, preferably under
   `pkg/approvaladapter/mock` or a dedicated adapter integration package. Reuse
-  `MockServer`, `MockSource`, `BrokerHTTPClient`, and `EmailNotifier`, but route
-  the client to the real `broker.Server.Handler()` over TLS.
+  `MockServer`, `MockSource`, `BrokerHTTPClient`, and an in-memory `Notifier`
+  test double, but route the client to the real `broker.Server.Handler()` over
+  TLS.
 - [x] Use a client certificate signed by `InternalClientCA` and verify actual
   internal mTLS authentication.
 - [x] Verify external approval lookup, Broker `201`, persisted
