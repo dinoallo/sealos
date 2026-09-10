@@ -143,14 +143,14 @@ func TestTokenRequestResponseLossAfterAPIServerAcceptance(t *testing.T) {
 		t.Fatal("TokenRequest did not reach API Server acceptance")
 	}
 
-	lease := &userv1.CredentialLease{}
-	if err := leaseClient.Get(ctx, types.NamespacedName{Namespace: userv1.CredentialBrokerNamespace, Name: leaseName}, lease); err != nil {
+	storedLease := &userv1.CredentialLease{}
+	if err := leaseClient.Get(ctx, types.NamespacedName{Namespace: userv1.CredentialBrokerNamespace, Name: leaseName}, storedLease); err != nil {
 		t.Fatal(err)
 	}
-	if lease.Status.ConsumedAt == nil || lease.Status.Phase != userv1.CredentialLeasePrepared {
-		t.Fatalf("lease status = %#v, want consumed Prepared", lease.Status)
+	if storedLease.Status.ConsumedAt == nil || storedLease.Status.Phase != userv1.CredentialLeasePrepared {
+		t.Fatalf("lease status = %#v, want consumed Prepared", storedLease.Status)
 	}
-	if _, err := server.markConsumed(ctx, lease); err == nil {
+	if _, err := server.markConsumed(ctx, storedLease); err == nil {
 		t.Fatal("consumed Lease was redeemable after an accepted TokenRequest response loss")
 	}
 }
