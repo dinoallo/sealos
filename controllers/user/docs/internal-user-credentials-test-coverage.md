@@ -1,9 +1,10 @@
-# Internal User Credentials Test Coverage Gaps
+# Internal User Credentials Test Coverage Review
 
-Status: P0 and P1 deterministic coverage added; acceptance follow-ups remain
-open. This document is not an acceptance report.
+Status: P0 and P1 deterministic coverage complete; remaining acceptance
+evidence is tracked in the acceptance status document. This is a coverage
+review, not an acceptance report or a TODO checklist.
 
-Last scanned: 2026-09-10.
+Last verified: 2026-09-11.
 
 ## Scope
 
@@ -28,22 +29,12 @@ The gaps are classified by the kind of evidence they provide:
 
 ## Executive Summary
 
-The highest-value additions are:
-
-1. Add a dedicated `InternalUserReconciler` test suite. The current combined
-   fixture pre-creates the base `ClusterRoleBinding`, so it does not prove that
-   the Controller can create or safely repair the stable base resources.
-2. Add direct coverage for the stable lease path, issued-expiration path, and
-   consumed-response-loss path in `CredentialLeaseReconciler`.
-3. Replace the approval adapter test's mock Broker handler with the real
-   `broker.Server.Handler()` in one HTTP integration test. Keep the mock
-   external approval system and an in-memory `Notifier` test double.
-4. Add negative tests around identity binding, reference replay, prepared
-   resource validation, TokenRequest result validation, status failures, and
-   internal mTLS authentication.
-5. Add a fixture where the approval initiator and target differ. The current
-   mock pipeline maps `ApprovalInstance.InitiatorID` to the Broker target, while
-   existing fixtures use the same value for both and therefore hide this risk.
+Deterministic P0 and P1 coverage is complete. It includes dedicated
+InternalUser lifecycle tests, direct CredentialLease state-machine tests,
+Broker HTTP and interface boundary tests, the real Broker Handler adapter
+integration test, and the separate envtest/Kubernetes response-loss test.
+The remaining items are live external approval, notification, gateway, and
+audit evidence, which are tracked in the acceptance status document.
 
 ## Current Coverage Snapshot
 
@@ -66,26 +57,25 @@ Existing focused tests include:
   validation, approval payload filtering, and reference validation. The mock
   pipeline tests exercise delivery through the generic `Notifier` interface.
 
-Since this scan, the current worktree adds and verifies the dedicated
-InternalUser lifecycle/error suite, the six P0 CredentialLease cases, the P0
-internal-approval and elevated-redeem negative cases, and the Kubernetes
-TokenIssuer and LogAuditSink interface cases. Their completion state and
-commands are tracked in
-[`internal-user-credentials-test-coverage-todo.md`](internal-user-credentials-test-coverage-todo.md).
-It also adds the HTTP `201` BrokerHTTPClient contract, the
-initiator/target-different fixture, the real Broker Handler E2E, and the P1
-wiring, configuration, HTTP, state-helper, source-IP, Notifier, ApprovalSource,
-and mock Poll/processApproval cases. Live acceptance evidence remains open.
+The scan findings have now been implemented and verified: the dedicated
+InternalUser lifecycle/error suite, six P0 CredentialLease cases, P0
+internal-approval and elevated-redeem negative cases, Kubernetes TokenIssuer
+and LogAuditSink interface cases, the HTTP `201` BrokerHTTPClient contract,
+the initiator/target-different fixture, the real Broker Handler E2E, and the
+P1 wiring, configuration, HTTP, state-helper, source-IP, Notifier,
+ApprovalSource, and mock Poll/processApproval cases. The separate
+acceptance-tagged envtest case and the complete local suite also pass. Live
+external-system evidence remains open and is tracked in
+[`internal-user-credentials-acceptance-status.md`](internal-user-credentials-acceptance-status.md).
 
-This is useful baseline coverage, but it leaves important state transitions and
-cross-component contracts untested. A broad acceptance result should not be
-used as a substitute for the deterministic cases below.
+The tables below preserve the scan record and point to the implemented tests;
+they are not an open test backlog.
 
-## Priority P0: Correctness And Security
+## P0 Coverage Record: Correctness And Security
 
 ### InternalUserReconciler
 
-| ID | Suggested test | Required assertions |
+| ID | Test | Required assertions |
 | --- | --- | --- |
 | IU-001 | `TestInternalUserReconcileCreatesStableResources` | Starting with only the namespace and base `ClusterRole`, reconciliation creates the finalizer, stable ServiceAccount, base `ClusterRoleBinding`, and Active/Ready status. The ServiceAccount has `automountServiceAccountToken=false` and the expected ownership labels. A second reconciliation is idempotent. |
 | IU-002 | `TestInternalUserSuspendRevokesLeasesAndRemovesBaseBinding` | Non-terminal leases become `Revoked`; terminal leases are unchanged; the base binding is deleted; status becomes `Suspended` with a Ready=False condition and a positive requeue. |
@@ -101,7 +91,7 @@ be made explicit: several error branches currently ignore the error returned by
 
 ### CredentialLeaseReconciler
 
-| ID | Suggested test | Required assertions |
+| ID | Test | Required assertions |
 | --- | --- | --- |
 | LEASE-UNIT-001 | `TestBaseLeaseUsesStableServiceAccount` | A valid base-profile lease records the target stable ServiceAccount and bound Secret, creates no temporary ServiceAccount or binding, and sets the expected phase/references. |
 | LEASE-UNIT-002 | `TestIssuedLeaseExpiresAndCleansResources` | An `Issued` lease with an expired `ExpirationTimestamp` becomes `Expired`, cleans resources in the documented order, removes its finalizer, and emits no replacement resources. A future expiration returns a bounded positive requeue. |
@@ -110,12 +100,12 @@ be made explicit: several error branches currently ignore the error returned by
 | LEASE-UNIT-005 | `TestLeaseRejectsInvalidTargetAndProfile` | Missing, inactive, identity-mismatched, and suspended targets follow distinct expected paths; invalid requester/target, TTL, approval ID, and approval reference become terminal failures without resource preparation. |
 | LEASE-UNIT-006 | `TestLeaseRejectsExistingResourceShapeMismatch` | Existing temporary binding `roleRef` and subject mismatches, ServiceAccount legacy token references, non-empty Secret data/StringData, missing Secret UID, and stable-account automount/ownership mismatches fail closed and do not adopt the object. |
 
-The P0 assertions must include no TokenRequest and no Secret data read. Error
-cases should verify Warning Events where the reconciler documents them.
+The implemented P0 assertions include no TokenRequest and no Secret data read.
+Error cases verify Warning Events where the reconciler documents them.
 
 ### Broker endpoints and interfaces
 
-| ID | Suggested test | Required assertions |
+| ID | Test | Required assertions |
 | --- | --- | --- |
 | BROKER-HTTP-001 | `TestInternalApproveRejectsUnauthenticatedOrInvalidClients` | Missing client certificate, an untrusted client certificate, wrong key usage, and an expired certificate are rejected. A nil internal CA makes the endpoint unavailable. No lease is created. |
 | BROKER-HTTP-002 | `TestInternalApproveValidatesAndPersistsRequest` | Invalid method, malformed/unknown/multiple JSON values, invalid approval ID/reason/TTL/identity, missing target, suspended target, client Create failure, and Status.Update failure return the documented status without leaking Kubernetes errors or creating a usable partial approval. |
@@ -125,13 +115,10 @@ cases should verify Warning Events where the reconciler documents them.
 | BROKER-IF-001 | `TestKubernetesTokenIssuerValidatesTokenReview` | TokenRequest error/empty response, TokenReview error, unauthenticated result, and audience mismatch are rejected; the requested namespace, ServiceAccount, audience, and bound Secret UID are passed exactly. |
 | BROKER-IF-002 | `TestLogAuditSinkWritesAtomicNonSecretEvent` | Nil writer, canceled context, short writes, writer errors, concurrent records, and JSON output are handled. The serialized event contains only `AuditEvent` fields and no token, kubeconfig, or Secret data. |
 
-The existing Broker tests cover the main positive paths, but the internal
-approval path and elevated redeem path are security boundaries and need the
-negative matrix above. `BrokerHTTPClient` also needs a response-status test for
-HTTP `201 Created`, because the real first approval response uses `201` while
-the current client test primarily exercises `200`.
+The internal approval and elevated redeem negative matrix, along with the
+`BrokerHTTPClient` `201 Created` contract, is covered by the tests listed above.
 
-## Priority P1: Wiring, Resilience, And Contract Edges
+## P1 Coverage Record: Wiring, Resilience, And Contract Edges
 
 ### InternalUser and CredentialLease wiring
 
@@ -190,13 +177,14 @@ go test ./controllers/internalcredentialstest ./pkg/broker ./pkg/approvaladapter
 go test -race ./pkg/broker ./pkg/approvaladapter ./pkg/approvaladapter/mock -count=1
 ```
 
-These commands pass. Envtest/Kubernetes, live external-system evidence, and
-the complete `go test ./...` release check remain separate acceptance gates.
+These commands pass. The acceptance-tagged envtest check and complete
+`go test ./...` suite are recorded in the acceptance status document. Live
+external-system evidence remains a separate acceptance gate.
 
-## Recommended End-To-End Test
+## Integration And Acceptance Coverage
 
-The existing `TestIntegrationFullPipeline` is valuable, but its Broker is a
-custom `httptest` handler. Add a second test with the following composition:
+`TestApprovalAdapterToBrokerServerE2E` is implemented with the following
+composition:
 
 ```text
 MockServer (external approval API)
@@ -213,55 +201,22 @@ MockSource -> mock.Poll/processApproval -> BrokerHTTPClient
                                   Notifier (test double)
 ```
 
-Suggested name: `TestApprovalAdapterToBrokerServerE2E`.
+The test creates and approves a mock external approval, fetches the
+authoritative instance, submits through the real `BrokerHTTPClient` and Broker
+handler over mTLS, verifies the persisted `AwaitingRedemption` lease, runs the
+real lease reconciler, redeems once, checks replay and different-subject
+rejection, and confirms that the notifier receives only the reference and
+non-secret metadata.
 
-The test should:
+`TestEnvtestKubernetesTokenIssuerResponseLoss` is the separate
+acceptance-tagged test. It uses envtest/Kubernetes and the real
+`KubernetesTokenIssuer`; token responses are discarded inside the test process
+and Secret data is never read.
 
-1. Create a pending approval in `MockServer`, approve it, and fetch the
-   authoritative instance through `MockSource`.
-2. Submit through the real `BrokerHTTPClient` to the real Broker handler over
-   TLS. Use a test client certificate signed by `InternalClientCA`, so the
-   internal approval endpoint exercises actual mTLS verification.
-3. Assert that the Broker returns `201`, persists an
-   `AwaitingRedemption` lease, and returns only the one-time reference and
-   non-secret metadata.
-4. Run the real `CredentialLeaseReconciler` against the same fake client and
-   assert transition to `Prepared`, stable/temporary resource shape, ownership
-   labels, disabled ServiceAccount automount, empty Secret data, and recorded
-   Secret UID.
-5. Call the real elevated redeem endpoint with a static authenticated target
-   and recording `TokenIssuer`; assert one token call, `Issued` status, and no
-   second call or credential response on replay.
-6. Capture the `Notifier` input and assert that it contains the same
-   reference and no token, kubeconfig, or Secret data.
-7. Repeat the redeem with a different subject and assert rejection before
-   TokenIssuer invocation.
+## Verification And Limitations
 
-For a second acceptance-tagged test, replace the fake client and recording
-issuer with envtest/Kubernetes APIs and the real `KubernetesTokenIssuer`. Do not
-read Secret data or persist the returned token in the test harness.
-
-## Suggested Execution Order
-
-1. Add the InternalUser lifecycle suite and the two missing lease state-machine
-   suites (`Issued` expiry and consumed response loss).
-2. Add Broker negative/status/mTLS tests and the `201 Created` client contract.
-3. Add mapping, scanner, configuration, audit, TokenIssuer, and notifier edge
-   tests.
-4. Add `TestApprovalAdapterToBrokerServerE2E` using the real Broker handler.
-5. Keep live external approval/notification-provider and full cluster
-   evidence as separate acceptance tests. Do not make them prerequisites for
-   deterministic unit tests.
-
-## Verification Baseline And Limitation
-
-The scan baseline passed the focused controller, scanner, Broker, and approval
-adapter tests available in this worktree. The full suite should still be run
-after the existing envtest/etcd, default-namespace, and legacy fixture failures
-are addressed. Coverage commands were not usable with the local Go 1.25
-toolchain because the coverage runtime reported that `internal/coverage/cfile`
-could not find package `testmain`.
-
-This record should be updated when a suggested test is implemented, with the
-test name, command, and any remaining acceptance-only evidence clearly
-separated.
+P0 and P1 deterministic coverage is complete. Focused commands are recorded
+above; the acceptance status document records the envtest command and the
+complete `go test ./...` release-gate command. Coverage commands are not usable
+with the local Go 1.25 toolchain because the coverage runtime reports that
+`internal/coverage/cfile` cannot find package `testmain`.

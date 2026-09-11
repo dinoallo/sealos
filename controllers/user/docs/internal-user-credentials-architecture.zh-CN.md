@@ -3,10 +3,9 @@
 状态：InternalUser 凭证系统的实现架构文档。本文件描述当前仓库中的代码
 和部署形态，是
 [`internal-user-credentials-design.md`](internal-user-credentials-design.md)
-的架构配套文档，不代表生产批准。验收矩阵、执行状态和剩余工作分别记录在
+的架构配套文档，不代表生产批准。验收矩阵和执行状态记录在
 [`internal-user-credentials-acceptance.md`](internal-user-credentials-acceptance.md)、
-[`internal-user-credentials-acceptance-status.md`](internal-user-credentials-acceptance-status.md)
-和 [`internal-user-credentials-todo.md`](internal-user-credentials-todo.md)。
+和 [`internal-user-credentials-acceptance-status.md`](internal-user-credentials-acceptance-status.md)。
 
 英文主文档为
 [`internal-user-credentials-architecture.md`](internal-user-credentials-architecture.md)。

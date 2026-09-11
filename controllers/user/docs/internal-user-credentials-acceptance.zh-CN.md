@@ -216,7 +216,7 @@ Broker/Controller 和隔离测试集群。高权限 reference 通过管理员 CL
 端到端证据只保留退出码、脱敏后的 OIDC/Broker 请求 metadata、Lease 和 ServiceAccount
 metadata、输出文件权限及授权 API 结果摘要。不得保存或展示任何包含凭据的响应。
 
-执行 `LEASE-007` 的一次性测试集群响应丢失测试时，必须显式启用 acceptance build tag，
+执行一次性测试集群中的 `LEASE-007` 响应丢失测试时，必须显式启用 acceptance build tag，
 并让所有可能含 token 的响应只留在测试进程内：
 
 ```bash
@@ -224,14 +224,27 @@ KUBECONFIG=<一次性测试集群 kubeconfig> INTERNAL_USER_ACCEPTANCE_CLUSTER=t
   go test -tags acceptance ./pkg/broker -run '^TestTokenRequestResponseLossAfterAPIServerAcceptance$' -count=1
 ```
 
-在安装 envtest 二进制和其他仓库测试夹具后执行完整包测试：
+执行本地 envtest 的 `LEASE-007` 响应丢失测试时，同样必须显式启用 acceptance build tag，
+并让所有可能含 token 的响应只留在测试进程内：
 
 ```bash
-go test ./...
+GOTOOLCHAIN=go1.25.0 \
+KUBEBUILDER_ASSETS="$(./bin/setup-envtest use -i -p path 1.32.0)" \
+USE_EXISTING_CLUSTER=false \
+go test -tags=acceptance ./pkg/broker -run '^TestEnvtestKubernetesTokenIssuerResponseLoss$' -count=1 -v
 ```
 
-完整测试套件是发布门禁。缺少测试基础设施或旧测试夹具失败必须单独记录，不能报告为
-验收通过。
+在安装 envtest 二进制和仓库测试夹具后执行完整测试套件：
+
+```bash
+GOTOOLCHAIN=go1.25.0 \
+KUBEBUILDER_ASSETS="$(./bin/setup-envtest use -i -p path 1.32.0)" \
+USE_EXISTING_CLUSTER=false \
+go test ./... -count=1
+```
+
+本地完整测试套件和 envtest 测试已于 2026-09-11 通过。这些本地检查仍与现场外部审批、通知、
+网关和审计证据分开。
 
 RBAC-004 不能仅凭 Kubernetes RBAC 视为生产完成：Controller 动态创建/删除
 ClusterRoleBinding 的权限必须由 admission policy 或隔离的 signer 进一步限制 role ref、

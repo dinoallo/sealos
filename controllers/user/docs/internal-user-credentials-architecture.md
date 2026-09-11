@@ -4,11 +4,10 @@ Status: implementation architecture for the InternalUser credential system.
 This document describes the code and deployment shape in this repository. It
 is the architectural companion to
 [`internal-user-credentials-design.md`](internal-user-credentials-design.md),
-not a production approval. The acceptance matrix, execution status, and
-remaining work are recorded in
+not a production approval. The acceptance matrix and execution status are
+recorded in
 [`internal-user-credentials-acceptance.md`](internal-user-credentials-acceptance.md),
-[`internal-user-credentials-acceptance-status.md`](internal-user-credentials-acceptance-status.md),
-and [`internal-user-credentials-todo.md`](internal-user-credentials-todo.md).
+and [`internal-user-credentials-acceptance-status.md`](internal-user-credentials-acceptance-status.md).
 
 The Chinese companion is
 [`internal-user-credentials-architecture.zh-CN.md`](internal-user-credentials-architecture.zh-CN.md).

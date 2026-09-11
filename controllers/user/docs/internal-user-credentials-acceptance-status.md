@@ -4,7 +4,7 @@ Status: in progress; not approved for production credentials or an external
 route. `[x]` below means the stated evidence scope passed; a partial item
 remains incomplete for the release gate.
 
-Last updated: 2026-09-09. This document records the current execution status
+Last updated: 2026-09-11. This document records the current execution status
 of [`internal-user-credentials-acceptance.md`](internal-user-credentials-acceptance.md).
 It does not replace the acceptance matrix and does not turn missing evidence
 into a pass.
@@ -40,8 +40,10 @@ into a pass.
   Warning Event.
 - [x] `LEASE-008` automated coverage: the actual TokenRequest expiration is
   stored and used instead of the requested TTL.
-- [x] `LEASE-007`: the explicit acceptance-tag test received a successful real
-  `serviceaccounts/token` response from the API Server, discarded it without
+- [x] `LEASE-007`: the disposable-cluster
+  `TestTokenRequestResponseLossAfterAPIServerAcceptance` test and the local
+  envtest `TestEnvtestKubernetesTokenIssuerResponseLoss` test received a real
+  `serviceaccounts/token` response from an API Server, discarded it without
   reading or persisting token data, and returned a simulated response-loss
   error. The Lease retained `ConsumedAt`/Prepared and a second consume attempt
   was rejected; temporary test resources were cleaned up.
@@ -114,8 +116,11 @@ into a pass.
   removed after assertions. Temporary test images, approvals, and mTLS
   material were removed and the original Broker/Controller deployments were
   restored.
+- [x] Local release-gate verification: the acceptance-tagged envtest test and
+  the complete `go test ./... -count=1` suite passed with Kubernetes envtest
+  assets `1.32.0` and `USE_EXISTING_CLUSTER=false`.
 
-## TODO: P0 Blockers Or Missing Evidence
+## Remaining P0 Evidence
 
 - [ ] `BROKER-010`: live external approval system `APPROVED` event, adapter submission, same-user
   redemption, and one-time replay evidence are not recorded.
@@ -124,18 +129,24 @@ into a pass.
 - [ ] `ADAPTER-006`: the deployed adapter has not yet been validated against a
   real external approval system callback, external approval system approval-instance API, and approved SMTP relay.
 
-## TODO: P1 Or Partial Cases
+## Local Verification
 
-- [x] `LEASE-009`: the periodic scanner and missed-watch rescan have unit
-  coverage, and the live cluster test recovered missed create and delete events
-  after Controller restart. Preparation converged in about 18 seconds and
-  cleanup converged in about 19 seconds, below the one-minute target.
-- [x] `NET-006`: NetworkPolicy inspection and runtime ingress/egress probes
-  passed before and after Broker restart; the exact evidence is recorded above.
-- [ ] `go test ./...`: rerun the full release-gate suite after the repository's
-  envtest binaries and legacy fixtures are fixed. The previous full-suite
-  attempts were blocked by existing etcd/default-namespace and historical
-  kubeconfig/license fixtures.
+The following commands run from `controllers/user` and passed on 2026-09-11:
+
+```sh
+GOTOOLCHAIN=go1.25.0 \
+KUBEBUILDER_ASSETS="$(./bin/setup-envtest use -i -p path 1.32.0)" \
+USE_EXISTING_CLUSTER=false \
+go test -tags=acceptance ./pkg/broker -run '^TestEnvtestKubernetesTokenIssuerResponseLoss$' -count=1 -v
+
+GOTOOLCHAIN=go1.25.0 \
+KUBEBUILDER_ASSETS="$(./bin/setup-envtest use -i -p path 1.32.0)" \
+USE_EXISTING_CLUSTER=false \
+go test ./... -count=1
+```
+
+These are local automated checks and do not replace live external approval,
+notification, gateway, or audit evidence.
 
 ## Excluded From Default Run
 
@@ -150,6 +161,5 @@ default acceptance failures:
 ## Release State
 
 `RBAC-004` has passed test-cluster acceptance, but the overall feature is not
-production-approved. The remaining TODO items must be completed or explicitly
-risk-accepted according to their priority. Changes remain uncommitted by
-request.
+production-approved. The remaining evidence above must be completed or
+explicitly risk-accepted according to its priority.

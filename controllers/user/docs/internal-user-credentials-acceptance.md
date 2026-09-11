@@ -250,16 +250,30 @@ KUBECONFIG=<disposable-test-cluster-kubeconfig> INTERNAL_USER_ACCEPTANCE_CLUSTER
   go test -tags acceptance ./pkg/broker -run '^TestTokenRequestResponseLossAfterAPIServerAcceptance$' -count=1
 ```
 
-Run the full package suite when the envtest binaries and other repository test
-fixtures are installed:
+For the local envtest `LEASE-007` response-loss test, explicitly opt in to the
+acceptance build tag and keep all token-bearing responses inside the test
+process:
 
 ```bash
-go test ./...
+GOTOOLCHAIN=go1.25.0 \
+KUBEBUILDER_ASSETS="$(./bin/setup-envtest use -i -p path 1.32.0)" \
+USE_EXISTING_CLUSTER=false \
+go test -tags=acceptance ./pkg/broker -run '^TestEnvtestKubernetesTokenIssuerResponseLoss$' -count=1 -v
 ```
 
-The full suite is a release gate. Missing test infrastructure or unrelated
-legacy fixture failures must be recorded separately and cannot be reported as
-an acceptance pass.
+Run the full package suite with the envtest binaries and repository test
+fixtures installed:
+
+```bash
+GOTOOLCHAIN=go1.25.0 \
+KUBEBUILDER_ASSETS="$(./bin/setup-envtest use -i -p path 1.32.0)" \
+USE_EXISTING_CLUSTER=false \
+go test ./... -count=1
+```
+
+The local full suite and envtest test passed on 2026-09-11. These local checks
+remain separate from live external approval, notification, gateway, and audit
+evidence.
 
 RBAC-004 cannot be considered complete for production from Kubernetes RBAC
 alone: the Controller's dynamic ClusterRoleBinding create/delete permission

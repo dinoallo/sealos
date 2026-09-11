@@ -3,7 +3,7 @@
 状态：验收进行中，尚未批准生产凭证或公网入口。以下 `[x]` 仅表示所注明范围的
 证据已通过；标记为部分完成的项目仍未满足发布门禁。
 
-更新时间：2026-09-09。本文件记录
+更新时间：2026-09-11。本文件记录
 [`internal-user-credentials-acceptance.md`](internal-user-credentials-acceptance.md)
 当前的执行状态，不替代验收矩阵，也不把缺少证据的项目视为通过。
 
@@ -29,9 +29,11 @@
 - [x] `LEASE-005` 自动化覆盖：ServiceAccount、Secret 和 binding 的 ownership 不匹配
   会被拒绝接管，并产生可处理的 Warning Event。
 - [x] `LEASE-008` 自动化覆盖：保存并使用 TokenRequest 的实际过期时间，而不是请求 TTL。
-- [x] `LEASE-007`：显式 acceptance-tag 测试在真实 API Server 上成功执行了
-  `serviceaccounts/token`，随后不读取、不持久化 token 数据而丢弃响应并返回模拟的响应丢失
-  错误。Lease 保留 `ConsumedAt`/Prepared，第二次消费被拒绝；临时测试资源已清理。
+- [x] `LEASE-007`：一次性测试集群中的
+  `TestTokenRequestResponseLossAfterAPIServerAcceptance` 和本地 envtest 中的
+  `TestEnvtestKubernetesTokenIssuerResponseLoss` 均成功从真实 API Server 获取
+  `serviceaccounts/token` 响应，随后不读取、不持久化 token 数据而丢弃响应并返回模拟的响应丢失错误。
+  Lease 保留 `ConsumedAt`/Prepared，第二次消费被拒绝；临时测试资源已清理。
 - [x] `CLI-003`：拒绝 symlink 输出路径，普通输出文件权限为 `0600`。
 - [x] `CLI-006`：CLI 测试验证 base 请求只包含 `requestedTTLSeconds`，并拒绝通过参数、
   配置或篡改请求注入 target/profile/approval-reference。
@@ -74,8 +76,11 @@
   全程只保存在测试进程内存中。重放 reference 以及 Bob 使用 Alice reference 均以非零退出，
   没有生成输出文件，也没有再次签发凭证。成功输出在 tmpfs 中以 `0600` 创建并在断言后删除；
   临时测试镜像、审批记录和 mTLS 材料已移除，Broker/Controller 原 Deployment 已恢复。
+- [x] 本地发布门禁验证：带 acceptance tag 的 envtest 测试和完整
+  `go test ./... -count=1` 测试套件均通过，使用 Kubernetes envtest 资产 `1.32.0`，并设置
+  `USE_EXISTING_CLUSTER=false`。
 
-## TODO：P0 阻断项或缺少证据
+## 尚未完成的 P0 证据
 
 - [ ] `BROKER-010`：真实外部审批系统 `APPROVED` event、适配器提交、同用户兑换和一次性重放证据
   尚未记录。
@@ -83,15 +88,23 @@
 - [ ] `ADAPTER-006`：尚未使用真实外部审批系统回调、审批实例 API 和批准的 SMTP relay 验证已部署
   适配器。
 
-## TODO：P1 或部分完成的场景
+## 本地验证
 
-- [x] `LEASE-009`：周期扫描器和 missed-watch 重扫已有单元覆盖；真实集群测试在 Controller
-  重启后恢复了未处理的创建和删除事件。准备收敛约 18 秒，清理收敛约 19 秒，低于一分钟
-  目标。
-- [x] `NET-006`：NetworkPolicy 检查和 Broker 重启前后的运行时 ingress/egress 测试均通过，
-  具体证据见上文。
-- [ ] `go test ./...`：修复仓库已有 envtest 二进制和历史 fixture 问题后，重新运行完整
-  release-gate 测试。此前被 etcd/default namespace 和历史 kubeconfig/license fixture 阻断。
+以下命令在 `controllers/user` 目录执行，并于 2026-09-11 通过：
+
+```sh
+GOTOOLCHAIN=go1.25.0 \
+KUBEBUILDER_ASSETS="$(./bin/setup-envtest use -i -p path 1.32.0)" \
+USE_EXISTING_CLUSTER=false \
+go test -tags=acceptance ./pkg/broker -run '^TestEnvtestKubernetesTokenIssuerResponseLoss$' -count=1 -v
+
+GOTOOLCHAIN=go1.25.0 \
+KUBEBUILDER_ASSETS="$(./bin/setup-envtest use -i -p path 1.32.0)" \
+USE_EXISTING_CLUSTER=false \
+go test ./... -count=1
+```
+
+这些是本地自动化检查，不能替代现场外部审批、通知、网关或审计证据。
 
 ## 默认验收之外
 
@@ -102,5 +115,5 @@
 
 ## 发布状态
 
-`RBAC-004` 已完成测试集群验收，但整体尚未获得生产批准；其余 P0/P1 TODO 需要按
-优先级完成或经过明确的风险接受。按要求当前不创建 commit。
+`RBAC-004` 已完成测试集群验收，但整体尚未获得生产批准；上方剩余证据需要按优先级完成，
+或经过明确的风险接受。
