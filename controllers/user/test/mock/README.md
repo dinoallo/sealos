@@ -1,0 +1,109 @@
+# Mock Components for Internal User Credentials E2E Testing
+
+This directory contains deployable mock/simulation components that replace
+external dependencies for end-to-end testing of the internal user credentials
+system on Kubernetes.
+
+## Components
+
+| Component | Image | Replaces | Description |
+|-----------|-------|----------|-------------|
+| `test-oidc-provider` | `ghcr.io/labring/sealos-test-oidc-provider` | External OIDC issuer (Okta, Keycloak, etc.) | In-memory OIDC provider with configurable users, clients, and token claims |
+| `mock-approval-server` | `ghcr.io/labring/sealos-mock-approval-server` | External approval system API | In-memory HTTP server for creating, querying, approving, and rejecting approvals |
+| `mailhog` | `mailhog/mailhog` | SMTP relay | Captures all outgoing emails; inspect via Web UI at port 8025 |
+
+## Quick Start
+
+```sh
+# Deploy all mock components into the internal-credential-mock namespace
+kubectl apply -k controllers/user/test/mock
+
+# Verify all pods are ready
+kubectl -n internal-credential-mock get pods
+```
+
+## Service Endpoints (in-cluster)
+
+| Service | Port | Endpoint |
+|---------|------|----------|
+| `test-oidc-provider` | 8080 | `http://test-oidc-provider.internal-credential-mock.svc:8080` |
+| `mock-approval-server` | 8080 | `http://mock-approval-server.internal-credential-mock.svc:8080` |
+| `mailhog` SMTP | 1025 | `mailhog.internal-credential-mock.svc:1025` |
+| `mailhog` Web UI | 8025 | `http://mailhog.internal-credential-mock.svc:8025` |
+
+## Mock Approval Server API
+
+```text
+POST /v1/approvals                    — create an approval (requires JSON body)
+GET  /v1/approvals/{id}               — get approval status
+POST /v1/approvals/{id}/approve       — approve
+POST /v1/approvals/{id}/reject        — reject
+GET  /healthz                         — health check
+```
+
+### Create an approval
+
+```sh
+curl -X POST http://mock-approval-server.internal-credential-mock.svc:8080/v1/approvals \
+  -d '{
+    "approvalCode": "cluster-ops-write.v1",
+    "initiatorID": "test-user-001",
+    "initiatorEmail": "test-user-001@example.internal",
+    "targetSubject": "test-user-001",
+    "reason": "Incident remediation - mock E2E test",
+    "requestedTTLSeconds": 1800,
+    "form": {"subject": "test-user-001", "ttl": "1800", "reason": "Incident remediation"}
+  }'
+```
+
+### Approve an approval
+
+```sh
+curl -X POST http://mock-approval-server.internal-credential-mock.svc:8080/v1/approvals/{instanceCode}/approve
+```
+
+### Pre-seed approved approvals
+
+Set the `SEALOS_MOCK_APPROVAL_SEED` environment variable on the deployment:
+
+```json
+[
+  {
+    "approvalCode": "cluster-ops-write.v1",
+    "initiatorID": "test-user-001",
+    "initiatorEmail": "test-user-001@example.internal",
+    "targetSubject": "test-user-001",
+    "reason": "Pre-seeded approval",
+    "requestedTTLSeconds": 1800,
+    "form": {"subject": "test-user-001", "ttl": "1800", "reason": "Pre-seeded"}
+  }
+]
+```
+
+## OIDC Test Provider Default Users
+
+| Subject | Email | Name |
+|---------|-------|------|
+| `test-user-001` | `test-user-001@example.internal` | Test User One |
+| `test-user-002` | `test-user-002@example.internal` | Test User Two |
+
+Update the `SEALOS_TEST_OIDC_CONFIG` environment variable in the deployment
+to add or modify users, clients, or issuer URL.
+
+## Configuring Approval Adapter for Mock Mode
+
+When deploying the `internal-user-approval-adapter`, point it at the mock
+services:
+
+```yaml
+# ConfigMap overrides
+data:
+  broker-url: https://internal-credential-broker.internal-credential-broker.svc
+  smtp-host: mailhog.internal-credential-mock.svc
+  smtp-port: "1025"
+  smtp-from: internal-credential-broker@example.internal
+```
+
+The `ApprovalSource` implementation for the adapter should use:
+- Base URL: `http://mock-approval-server.internal-credential-mock.svc:8080`
+- No TLS (HTTP-only mock)
