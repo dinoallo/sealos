@@ -22,7 +22,6 @@ spec:
       terminationGracePeriodSeconds: 10
       automountServiceAccountToken: false
       securityContext:
-        runAsNonRoot: true
         seccompProfile:
           type: RuntimeDefault
       containers:
@@ -55,6 +54,7 @@ spec:
               cpu: 50m
               memory: 32Mi
           securityContext:
+            runAsUser: 1000
             allowPrivilegeEscalation: false
             capabilities:
               drop:
