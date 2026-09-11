@@ -107,3 +107,74 @@ data:
 The `ApprovalSource` implementation for the adapter should use:
 - Base URL: `http://mock-approval-server.internal-credential-mock.svc:8080`
 - No TLS (HTTP-only mock)
+
+---
+
+## CLI Debug Pod
+
+A convenience deployment (`internal-user-cli`) provides both CLI binaries
+pre-built in a running Alpine container. Exec into it to run commands
+interactively:
+
+```sh
+# Deploy (included in the top-level kustomization)
+kubectl apply -k controllers/user/test/mock
+
+# Exec into the pod
+kubectl -n internal-credential-mock exec -it deploy/internal-user-cli -- /bin/sh
+
+# Inside the pod, run CLI commands directly
+internal-user-cli --help
+internal-user-admin --help
+```
+
+### Sample config (place inside the pod)
+
+The CLI reads a YAML config file from
+`~/.config/sealos/internal-user-cli/config.yaml`. For mock mode:
+
+```sh
+mkdir -p ~/.config/sealos/internal-user-cli
+cat > ~/.config/sealos/internal-user-cli/config.yaml << 'CONF'
+broker-url: https://internal-credential-broker.internal-credential-broker.svc:8443
+broker-server-name: internal-credential-broker.internal-credential-broker.svc
+oidc-issuer: https://test-oidc-provider.internal-credential-mock.svc
+client-id: test-oidc-client
+output: /tmp/internal-user-kubeconfig
+requested-ttl-seconds: 3600
+no-browser: true
+CONF
+```
+
+### Obtain a base credential (inside the pod)
+
+```sh
+internal-user-cli \
+  --broker-url https://internal-credential-broker.internal-credential-broker.svc:8443 \
+  --oidc-issuer https://test-oidc-provider.internal-credential-mock.svc \
+  --client-id test-oidc-client \
+  --no-browser \
+  --output /tmp/internal-user-kubeconfig
+
+# Follow the printed authorization URL to complete OIDC login,
+# then the kubeconfig is written to /tmp/internal-user-kubeconfig.
+```
+
+### Administrator operations (inside the pod)
+
+The admin CLI requires a kubeconfig for creating InternalUser objects.
+Mount your admin kubeconfig or use the pod's ServiceAccount:
+
+```sh
+internal-user-admin create \
+  --issuer https://test-oidc-provider.internal-credential-mock.svc \
+  --subject test-user-001 \
+  --profile base-readonly.v1
+```
+
+### Build the CLI image
+
+```sh
+cd controllers/user
+docker build -t internal-user-cli -f test/mock/cli/Dockerfile .
+```
