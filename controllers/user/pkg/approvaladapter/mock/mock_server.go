@@ -45,17 +45,17 @@ const (
 
 // MockApproval is the data model stored by the mock external approval system.
 type MockApproval struct {
-	ID             string            `json:"id"`
-	ApprovalCode   string            `json:"approvalCode"`
-	Status         ApprovalStatus    `json:"status"`
-	InitiatorID    string            `json:"initiatorID"`
-	InitiatorEmail string            `json:"initiatorEmail"`
-	Form           map[string]any    `json:"form"`
-	RequestedTTL   int64             `json:"requestedTTLSeconds"`
-	Reason         string            `json:"reason"`
-	TargetSubject  string            `json:"targetSubject"`
-	CreatedAt      time.Time         `json:"createdAt"`
-	UpdatedAt      time.Time         `json:"updatedAt"`
+	ID             string         `json:"id"`
+	ApprovalCode   string         `json:"approvalCode"`
+	Status         ApprovalStatus `json:"status"`
+	InitiatorID    string         `json:"initiatorID"`
+	InitiatorEmail string         `json:"initiatorEmail"`
+	Form           map[string]any `json:"form"`
+	RequestedTTL   int64          `json:"requestedTTLSeconds"`
+	Reason         string         `json:"reason"`
+	TargetSubject  string         `json:"targetSubject"`
+	CreatedAt      time.Time      `json:"createdAt"`
+	UpdatedAt      time.Time      `json:"updatedAt"`
 }
 
 // CreateApprovalRequest is the request body for creating a mock approval.

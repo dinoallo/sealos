@@ -18,12 +18,10 @@ package mock
 
 import (
 	"context"
-	"fmt"
 	"log"
 	"time"
 
 	"github.com/labring/sealos/controllers/user/pkg/approvaladapter"
-	"github.com/labring/sealos/controllers/user/pkg/broker"
 )
 
 // defaultPollInterval is the sleep between poll cycles.
@@ -67,48 +65,13 @@ func Poll(ctx context.Context, source approvaladapter.ApprovalSource, approver a
 // and notifies the target user. This is the core pipeline that a real
 // ApprovalSource would execute for each approved event.
 func processApproval(ctx context.Context, source approvaladapter.ApprovalSource, approver approvaladapter.Approver, notifier approvaladapter.Notifier, instanceCode string) error {
-	instance, err := source.GetInstance(ctx, instanceCode)
+	pipeline, err := approvaladapter.NewPipeline(source, approver, notifier)
 	if err != nil {
-		return fmt.Errorf("fetch instance %s: %w", instanceCode, err)
+		return err
 	}
-	if instance.Target.Issuer == "" || instance.Target.Subject == "" {
-		return fmt.Errorf("approval instance %s has no authoritative target", instanceCode)
+	if err := pipeline.Process(ctx, instanceCode); err != nil {
+		return err
 	}
-	if instance.RequestedTTLSeconds <= 0 {
-		return fmt.Errorf("approval instance %s has no valid authoritative TTL", instanceCode)
-	}
-	if instance.ApprovalReason == "" {
-		return fmt.Errorf("approval instance %s has no authoritative reason", instanceCode)
-	}
-	target := instance.Target
-
-	userEmail, err := source.GetUserEmail(ctx, target.Subject)
-	if err != nil {
-		return fmt.Errorf("resolve email for %s: %w", target.Subject, err)
-	}
-
-	// Submit to the Broker (approveradapter.BrokerHTTPClient).
-	response, err := approver.Approve(ctx, broker.ApprovalRecord{
-		ApprovalID:          instance.InstanceCode,
-		Target:              target,
-		RequestedTTLSeconds: instance.RequestedTTLSeconds,
-		ApprovalReason:      instance.ApprovalReason,
-	})
-	if err != nil {
-		return fmt.Errorf("submit approval to broker: %w", err)
-	}
-
-	// Notify the target user.
-	if err := notifier.Notify(ctx, approvaladapter.Notification{
-		Recipient:         userEmail,
-		ApprovalID:        response.ApprovalID,
-		ApprovalReference: response.ApprovalReference,
-		Profile:           response.Profile,
-		ExpiresAt:         response.ApprovalExpiresAt,
-	}); err != nil {
-		return fmt.Errorf("notify user %s: %w", target.Subject, err)
-	}
-
-	log.Printf("mock poll: processed %s -> reference %s", instanceCode, response.ApprovalReference)
+	log.Printf("mock poll: processed %s", instanceCode)
 	return nil
 }
