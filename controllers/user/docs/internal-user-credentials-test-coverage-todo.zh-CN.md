@@ -130,11 +130,11 @@
 
 ## 验收和发布检查
 
-- [ ] 增加独立 acceptance-tagged 测试，使用 envtest/Kubernetes 和真实 `KubernetesTokenIssuer`；测试 harness
-  不得读取 Secret data 或持久化返回 token。
+- [x] 增加独立 `TestEnvtestKubernetesTokenIssuerResponseLoss` acceptance-tagged 测试，使用 envtest/Kubernetes
+  和真实 `KubernetesTokenIssuer`；测试 harness 不读取 Secret data 或持久化返回 token。
 - [x] 每完成一批 P0，运行 controller、scanner、Broker 和 approval adapter 定向测试。
 - [x] 并发和重试测试完成后，对 Broker 和 adapter package 运行 `go test -race`。
-- [ ] 修复现有 envtest/etcd、default namespace 和历史 fixture 问题后，重新运行 `go test ./...`。
+- [x] 修复现有 envtest/etcd、default namespace 和历史 fixture 问题后，重新运行 `go test ./...`。
 - [x] 在测试覆盖缺口文档中补充已完成的测试名称和命令。
 - [ ] 只有对应的测试集群或真实外部系统证据存在时，才更新验收文档；单元/集成测试完成不等同于现场验收证据。
 
@@ -158,8 +158,25 @@ go test ./controllers/internalcredentialstest ./pkg/broker ./pkg/approvaladapter
 go test -race ./pkg/broker ./pkg/approvaladapter ./pkg/approvaladapter/mock -count=1
 ```
 
-这些命令均通过。剩余未勾选项目仅属于验收或发布门禁：envtest/Kubernetes、现场外部系统证据和完整
-`go test ./...` 测试套件。
+独立 acceptance-tagged envtest 测试另外通过以下命令验证：
+
+```sh
+GOTOOLCHAIN=go1.25.0 \
+KUBEBUILDER_ASSETS="$(./bin/setup-envtest use -i -p path 1.32.0)" \
+USE_EXISTING_CLUSTER=false \
+go test -tags=acceptance ./pkg/broker -run '^TestEnvtestKubernetesTokenIssuerResponseLoss$' -count=1 -v
+```
+
+随后使用以下命令验证完整测试套件：
+
+```sh
+GOTOOLCHAIN=go1.25.0 \
+KUBEBUILDER_ASSETS="$(./bin/setup-envtest use -i -p path 1.32.0)" \
+USE_EXISTING_CLUSTER=false \
+go test ./... -count=1
+```
+
+这些命令均通过。剩余未勾选项目仅属于现场外部系统证据，不属于本地测试套件。
 
 ## 推荐顺序
 

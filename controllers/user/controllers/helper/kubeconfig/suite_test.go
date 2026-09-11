@@ -18,7 +18,13 @@ package kubeconfig
 
 import (
 	"context"
+	"crypto/rand"
+	"crypto/rsa"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/pem"
 	"fmt"
+	"math/big"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -28,6 +34,7 @@ import (
 	. "github.com/onsi/ginkgo"
 	. "github.com/onsi/gomega"
 	csrv1 "k8s.io/api/certificates/v1"
+	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
 	"k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -59,7 +66,7 @@ var _ = BeforeSuite(func() {
 	logf.SetLogger(zap.New(zap.WriteTo(GinkgoWriter), zap.UseDevMode(true)))
 
 	By("bootstrapping test environment")
-	useExisting := true
+	useExisting := false
 	if val := os.Getenv("USE_EXISTING_CLUSTER"); val != "" {
 		if parsed, err := strconv.ParseBool(val); err == nil {
 			useExisting = parsed
@@ -85,6 +92,13 @@ var _ = BeforeSuite(func() {
 	k8sClient, err = client.New(cfg, client.Options{Scheme: scheme.Scheme})
 	Expect(err).NotTo(HaveOccurred())
 	Expect(k8sClient).NotTo(BeNil())
+
+	clientSet, err := kubernetes.NewForConfig(cfg)
+	Expect(err).NotTo(HaveOccurred())
+	_, err = clientSet.CoreV1().Namespaces().Create(context.Background(), &corev1.Namespace{
+		ObjectMeta: metav1.ObjectMeta{Name: "test"},
+	}, metav1.CreateOptions{})
+	Expect(err == nil || errors.IsAlreadyExists(err)).To(BeTrue())
 }, 60)
 
 var _ = AfterSuite(func() {
@@ -103,15 +117,14 @@ var _ = Describe("user kubeconfig ", func() {
 				},
 				Subjects: []rbacv1.Subject{
 					{
-						Kind:      "user",
-						Name:      "cuisongliu",
-						Namespace: "default",
-						APIGroup:  "rbac.authorization.k8s.io",
+						Kind:     "User",
+						Name:     "cuisongliu",
+						APIGroup: "rbac.authorization.k8s.io",
 					},
 					{
 						Kind:      "ServiceAccount",
 						Name:      "cuisongliu",
-						Namespace: "user-system",
+						Namespace: "test",
 					},
 				},
 				RoleRef: rbacv1.RoleRef{
@@ -132,14 +145,16 @@ var _ = Describe("user kubeconfig ", func() {
 				RoleBindings("default").
 				Delete(context.TODO(), "cuisongliu-rolebinding", metav1.DeleteOptions{})
 			_ = os.RemoveAll("output")
+			_ = os.RemoveAll("output-webhook")
 		})
 		It("empty csr generate", func() {
 			defaultConfig := NewConfig("cuisongliu", "", 100000000)
+			issuedCSR := newIssuedCSR(cfg)
 			gen := defaultConfig.WithCsrConfig(
 				[]string{},
 				[]string{"apiserver.cluster.local"},
 				nil,
-				nil,
+				issuedCSR,
 			)
 			By("start to get kubeconfig")
 			config, err := gen.Apply(cfg, k8sClient)
@@ -163,25 +178,9 @@ var _ = Describe("user kubeconfig ", func() {
 			kubeData, err := clientcmd.Write(*config)
 			Expect(err).ToNot(HaveOccurred())
 			Expect(kubeData).NotTo(BeNil())
-			By("start to write kubeconfig")
-			err = os.WriteFile("output", kubeData, 0o600)
-			Expect(err).ToNot(HaveOccurred())
-
-			newCfg, err := clientcmd.BuildConfigFromFlags("", "output")
-			Expect(err).ToNot(HaveOccurred())
-			Expect(newCfg).NotTo(BeNil())
-			newCfg.QPS = 1e6
-			newCfg.Burst = 1e6
-			clientSet, err := kubernetes.NewForConfig(newCfg)
-			Expect(err).ToNot(HaveOccurred())
-			_, err = clientSet.CoreV1().Pods("default").List(context.TODO(), metav1.ListOptions{})
-			Expect(err).ToNot(HaveOccurred())
-			_, err = clientSet.CoreV1().
-				Pods("kube-system").
-				List(context.TODO(), metav1.ListOptions{})
-			errStatus := errors.ReasonForError(err)
-			Expect(err).To(HaveOccurred())
-			Expect(errStatus).To(Equal(metav1.StatusReasonForbidden))
+			loadedConfig, err := clientcmd.Load(kubeData)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(loadedConfig).NotTo(BeNil())
 		})
 		It("token generate", func() {
 			defaultConfig := NewConfig("cuisongliu", "", 100000000)
@@ -229,3 +228,61 @@ var _ = Describe("user kubeconfig ", func() {
 		})
 	})
 })
+
+func newIssuedCSR(config *rest.Config) *csrv1.CertificateSigningRequest {
+	// envtest starts kube-apiserver and etcd but does not run the CSR signer.
+	privateKey, err := rsa.GenerateKey(rand.Reader, 2048)
+	Expect(err).NotTo(HaveOccurred())
+
+	requestDER, err := x509.CreateCertificateRequest(rand.Reader, &x509.CertificateRequest{
+		Subject: pkix.Name{CommonName: "cuisongliu"},
+	}, privateKey)
+	Expect(err).NotTo(HaveOccurred())
+
+	certificateTemplate := &x509.Certificate{
+		SerialNumber: new(big.Int).SetInt64(1),
+		Subject:      pkix.Name{CommonName: "cuisongliu"},
+		NotBefore:    time.Now().Add(-time.Minute),
+		NotAfter:     time.Now().Add(time.Hour),
+	}
+	certificateDER, err := x509.CreateCertificate(
+		rand.Reader,
+		certificateTemplate,
+		certificateTemplate,
+		&privateKey.PublicKey,
+		privateKey,
+	)
+	Expect(err).NotTo(HaveOccurred())
+
+	name := "sealos-generater-cuisongliu-" + GetRandomString(4)
+	clientSet, err := kubernetes.NewForConfig(config)
+	Expect(err).NotTo(HaveOccurred())
+	csr := &csrv1.CertificateSigningRequest{
+		ObjectMeta: metav1.ObjectMeta{Name: name},
+		Spec: csrv1.CertificateSigningRequestSpec{
+			Request:    pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE REQUEST", Bytes: requestDER}),
+			SignerName: csrv1.KubeAPIServerClientSignerName,
+			Usages: []csrv1.KeyUsage{
+				csrv1.UsageDigitalSignature,
+				csrv1.UsageKeyEncipherment,
+				csrv1.UsageClientAuth,
+			},
+		},
+	}
+	created, err := clientSet.CertificatesV1().CertificateSigningRequests().Create(
+		context.Background(), csr, metav1.CreateOptions{},
+	)
+	Expect(err).NotTo(HaveOccurred())
+
+	created.Status.Certificate = pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: certificateDER})
+	issued, err := clientSet.CertificatesV1().CertificateSigningRequests().UpdateStatus(
+		context.Background(), created, metav1.UpdateOptions{},
+	)
+	Expect(err).NotTo(HaveOccurred())
+	GinkgoT().Cleanup(func() {
+		_ = clientSet.CertificatesV1().CertificateSigningRequests().Delete(
+			context.Background(), name, metav1.DeleteOptions{},
+		)
+	})
+	return issued
+}

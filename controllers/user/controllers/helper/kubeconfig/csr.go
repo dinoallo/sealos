@@ -167,11 +167,15 @@ func (csr *CsrConfig) updateCsr(config *rest.Config, cli client.Client) error {
 			Message: "This CSR was approved by user certificate approve.",
 		},
 	}
-	_, err = clientset.CertificatesV1().
+	updatedCSR, err := clientset.CertificatesV1().
 		CertificateSigningRequests().
 		UpdateApproval(context.TODO(), csrResource.Name, csrResource, v1.UpdateOptions{})
 	if err != nil {
 		return err
+	}
+	if len(updatedCSR.Status.Certificate) > 0 {
+		csr.ctxTLSCrt = updatedCSR.Status.Certificate
+		return nil
 	}
 
 	w, err := clientset.CertificatesV1().
@@ -180,6 +184,7 @@ func (csr *CsrConfig) updateCsr(config *rest.Config, cli client.Client) error {
 	if err != nil {
 		return err
 	}
+	defer w.Stop()
 	start := time.Now()
 	for {
 		select {

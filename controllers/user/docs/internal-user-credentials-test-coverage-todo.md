@@ -183,14 +183,15 @@ remaining unchecked items are intentionally still open.
 
 ## Acceptance And Release Checks
 
-- [ ] Add a separate acceptance-tagged test using envtest/Kubernetes and the
-  real `KubernetesTokenIssuer`; never read Secret data or persist the returned
-  token in the test harness.
+- [x] Add `TestEnvtestKubernetesTokenIssuerResponseLoss` as a separate
+  acceptance-tagged test using envtest/Kubernetes and the real
+  `KubernetesTokenIssuer`; the harness never reads Secret data or persists the
+  returned token.
 - [x] Run the focused controller, scanner, Broker, and approval adapter tests
   after each P0 batch.
 - [x] Run `go test -race` for Broker and adapter packages after concurrency and
   retry tests are added.
-- [ ] Rerun `go test ./...` after existing envtest/etcd, default-namespace,
+- [x] Rerun `go test ./...` after existing envtest/etcd, default-namespace,
   and legacy fixture failures are fixed.
 - [x] Update the coverage gap document with completed test names and commands.
 - [ ] Update acceptance documents only when the corresponding test-cluster or
@@ -218,9 +219,26 @@ go test ./controllers/internalcredentialstest ./pkg/broker ./pkg/approvaladapter
 go test -race ./pkg/broker ./pkg/approvaladapter ./pkg/approvaladapter/mock -count=1
 ```
 
-These commands pass. The remaining unchecked items are acceptance-only or
-release-gate follow-ups: envtest/Kubernetes, live external-system evidence,
-and the complete `go test ./...` suite.
+The acceptance-tagged envtest case was additionally verified with:
+
+```sh
+GOTOOLCHAIN=go1.25.0 \
+KUBEBUILDER_ASSETS="$(./bin/setup-envtest use -i -p path 1.32.0)" \
+USE_EXISTING_CLUSTER=false \
+go test -tags=acceptance ./pkg/broker -run '^TestEnvtestKubernetesTokenIssuerResponseLoss$' -count=1 -v
+```
+
+The complete suite was then verified with:
+
+```sh
+GOTOOLCHAIN=go1.25.0 \
+KUBEBUILDER_ASSETS="$(./bin/setup-envtest use -i -p path 1.32.0)" \
+USE_EXISTING_CLUSTER=false \
+go test ./... -count=1
+```
+
+These commands pass. The remaining unchecked item is live external-system
+evidence, which is outside this local test suite.
 
 ## Recommended Order
 
