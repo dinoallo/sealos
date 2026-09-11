@@ -7,7 +7,7 @@ import (
 	"net/http"
 	"os"
 
-	"github.com/labring/sealos/controllers/user/test/oidc"
+	"github.com/labring/sealos/controllers/user/test/mock/oidc-provider"
 )
 
 func main() {

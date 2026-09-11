@@ -10,7 +10,7 @@ import (
 	"path/filepath"
 	"runtime"
 
-	"github.com/labring/sealos/controllers/user/test/oidc"
+	"github.com/labring/sealos/controllers/user/test/mock/oidc-provider"
 	"github.com/testcontainers/testcontainers-go"
 	"github.com/testcontainers/testcontainers-go/wait"
 )
@@ -37,12 +37,12 @@ func Start(ctx context.Context, config oidc.Config) (*Container, error) {
 	if !ok {
 		return nil, fmt.Errorf("locate OIDC container build context")
 	}
-	moduleRoot := filepath.Clean(filepath.Join(filepath.Dir(sourceFile), "..", "..", ".."))
+	moduleRoot := filepath.Clean(filepath.Join(filepath.Dir(sourceFile), "..", "..", "..", ".."))
 	container, err := testcontainers.GenericContainer(ctx, testcontainers.GenericContainerRequest{
 		ContainerRequest: testcontainers.ContainerRequest{
 			FromDockerfile: testcontainers.FromDockerfile{
 				Context:        moduleRoot,
-				Dockerfile:     "test/oidc/Dockerfile",
+				Dockerfile:     "test/mock/oidc-provider/Dockerfile",
 				Repo:           "sealos-test-oidc",
 				Tag:            "latest",
 				KeepImage:      true,

@@ -15,17 +15,17 @@ token 或 refresh token，不能部署到测试环境之外。
 不依赖 Docker 时运行内存 HTTP 单测：
 
 ```sh
-go test ./test/oidc/... -run 'Test(DiscoveryAndJWKS|AuthorizationCodePKCE|AuthorizationCodeConsumesCodeOnPKCEFailure|MintToken)$'
+go test ./test/mock/oidc-provider/... -run 'Test(DiscoveryAndJWKS|AuthorizationCodePKCE|AuthorizationCodeConsumesCodeOnPKCEFailure|MintToken)$'
 ```
 
 运行包含容器回路测试的全部测试：
 
 ```sh
-go test ./test/oidc/...
+go test ./test/mock/oidc-provider/...
 ```
 
 `TestOIDCContainerRoundTrip` 还要求 Docker daemon 可访问，并且能够拉取
-`test/oidc/Dockerfile` 使用的构建镜像。
+`test/mock/oidc-provider/Dockerfile` 使用的构建镜像。
 
 使用 `oidc.New` 配合 `httptest.NewServer` 可运行快速测试；当被测程序需要
 验证真实容器网络边界时，使用 `oidccontainer.Start`。
