@@ -9,9 +9,6 @@ Detailed documents:
 
 - [Implementation architecture](internal-user-credentials-architecture.md)
 - [Design decisions](internal-user-credentials-design.md)
-- [Acceptance tests](internal-user-credentials-acceptance.md)
-- [Acceptance status](internal-user-credentials-acceptance-status.md)
-- [Test coverage review](internal-user-credentials-test-coverage.md)
 - [User CLI guide](internal-user-credentials-cli.md)
 - [Administrator CLI guide](internal-user-admin-cli.md)
 - [Approval adapter guide](internal-user-approval-adapter.md)
@@ -220,10 +217,8 @@ Kubernetes API.
 ## What is not included yet?
 
 This version does not include automatic personnel-directory synchronization or
-a portal. The default acceptance run also treats real Higress proxy-chain
-verification and centralized audit/information-disclosure testing as separate
-release gates. See the [acceptance status](internal-user-credentials-acceptance-status.md)
-document before treating the implementation as production-approved.
+a portal. DEX acceptance, audit, and information-disclosure testing are
+tracked in the [E2E test TODO](internal-user-credentials-e2e-todo.md).
 
 ## Read next
 

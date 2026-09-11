@@ -8,9 +8,6 @@
 
 - [完整实现架构](internal-user-credentials-architecture.zh-CN.md)
 - [设计决策](internal-user-credentials-design.zh-CN.md)
-- [验收测试](internal-user-credentials-acceptance.zh-CN.md)
-- [验收状态](internal-user-credentials-acceptance-status.zh-CN.md)
-- [测试覆盖审查](internal-user-credentials-test-coverage.zh-CN.md)
 - [用户 CLI 说明](internal-user-credentials-cli.zh-CN.md)
 - [管理员 CLI 说明](internal-user-admin-cli.zh-CN.md)
 - [审批适配器说明](internal-user-approval-adapter.zh-CN.md)
@@ -198,10 +195,8 @@ reference 不是 OIDC 登录的替代品。它只对 lease 中记录的目标身
   ClusterRoleBinding mutation 限制为平台生成的结构。
 
 ## 当前不包含什么？
-
-本版本不包含自动人员目录同步或 portal。默认验收也将真实 Higress 代理链校验
-以及集中审计/信息泄露测试作为单独的 release gate。将实现视为生产批准前，应
-先查看[验收状态文档](internal-user-credentials-acceptance-status.zh-CN.md)。
+本版本不包含自动人员目录同步或 portal。DEX 验收、审计和信息披露测试
+在 [E2E 测试 TODO](internal-user-credentials-e2e-todo.zh-CN.md) 中跟踪。
 
 ## 下一步阅读
 

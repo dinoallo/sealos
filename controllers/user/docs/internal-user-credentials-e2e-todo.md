@@ -3,8 +3,7 @@
 Status: proposed supplement to the existing acceptance test plan. These items
 extend coverage to concurrency, failure recovery, approval-adapter full chain,
 clock-skew boundaries, audit completeness, and information-disclosure scenarios
-that are not yet covered by the default acceptance matrix
-[`internal-user-credentials-acceptance.md`](internal-user-credentials-acceptance.md).
+that are not yet covered by the existing acceptance matrix.
 
 Tracked: 2026-09-11.
 
