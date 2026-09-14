@@ -175,6 +175,6 @@ internal-user-admin create \
 ### Build the CLI image
 
 ```sh
-cd controllers/user
-docker build -t internal-user-cli -f test/mock/cli/Dockerfile .
+cd controllers
+docker build -t internal-user-cli -f user/test/mock/cli/Dockerfile .
 ```
