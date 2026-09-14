@@ -112,9 +112,9 @@ The `ApprovalSource` implementation for the adapter should use:
 
 ## CLI Debug Pod
 
-A convenience deployment (`internal-user-cli`) provides both CLI binaries
-pre-built in a running Alpine container. Exec into it to run commands
-interactively:
+A convenience deployment (`internal-user-cli`) provides both CLI binaries and
+`curl` pre-installed in a running Alpine container. Exec into it to run commands
+or inspect the mock HTTP endpoints interactively:
 
 ```sh
 # Deploy (included in the top-level kustomization)
@@ -168,8 +168,7 @@ Mount your admin kubeconfig or use the pod's ServiceAccount:
 ```sh
 internal-user-admin create \
   --issuer https://test-oidc-provider.internal-credential-mock.svc \
-  --subject test-user-001 \
-  --profile base-readonly.v1
+  --subject test-user-001
 ```
 
 ### Build the CLI image

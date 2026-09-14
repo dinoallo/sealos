@@ -150,6 +150,7 @@ func TestParseAdminCLIArgsHelpDoesNotLoadConfig(t *testing.T) {
 func TestParseAdminCLIArgsRejectsUnexpectedIdentityControls(t *testing.T) {
 	for _, args := range [][]string{
 		{"create", "--issuer", "https://issuer.example", "--subject", "alice", "--name", "custom"},
+		{"create", "--issuer", "https://issuer.example", "--subject", "alice", "--profile", "base-readonly.v1"},
 		{"create", "--issuer", "https://issuer.example", "--subject", "alice", "--role-profile", "cluster-ops-write.v1"},
 	} {
 		if _, err := parseAdminCLIArgs(args); err == nil {

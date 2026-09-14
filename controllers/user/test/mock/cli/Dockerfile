@@ -27,7 +27,8 @@ RUN CGO_ENABLED=0 GOOS=linux GOARCH=${TARGETARCH:-amd64} \
       -o /out/internal-user-admin ./cmd/internal-user-admin
 
 FROM alpine:3.21
-RUN adduser -D -u 65532 testuser
+RUN apk add --no-cache curl && \
+    adduser -D -u 65532 testuser
 COPY --from=build /out/internal-user-cli /usr/local/bin/internal-user-cli
 COPY --from=build /out/internal-user-admin /usr/local/bin/internal-user-admin
 RUN mkdir -p /home/testuser/.config/sealos/internal-user-cli && \
