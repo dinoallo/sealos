@@ -284,6 +284,7 @@ func (r *recordingRoundTripper) RoundTrip(request *http.Request) (*http.Response
 		return nil, err
 	}
 	request.Body = io.NopCloser(bytes.NewReader(body))
+	request.Header.Set("X-Trusted-Client-IP", "10.1.2.3")
 	r.mu.Lock()
 	if r.bodies == nil {
 		r.bodies = make(map[string][]byte)
@@ -305,7 +306,7 @@ func acceptanceClientCertificate(t *testing.T, now time.Time) (*x509.CertPool, t
 	if err != nil {
 		t.Fatal(err)
 	}
-	caTemplate := &x509.Certificate{SerialNumber: big.NewInt(201), Subject: pkix.Name{CommonName: "credential-elevation acceptance CA"}, NotBefore: now.Add(-time.Hour), NotAfter: now.Add(24 * time.Hour), IsCA: true, BasicConstraintsValid: true, KeyUsage: x509.KeyUsageCertSign | x509.KeyUsageCRLSign}
+	caTemplate := &x509.Certificate{SerialNumber: big.NewInt(201), Subject: pkix.Name{CommonName: "credential-elevation acceptance CA"}, NotBefore: now.Add(-time.Hour), NotAfter: now.AddDate(10, 0, 0), IsCA: true, BasicConstraintsValid: true, KeyUsage: x509.KeyUsageCertSign | x509.KeyUsageCRLSign}
 	caDER, err := x509.CreateCertificate(cryptorand.Reader, caTemplate, caTemplate, &caKey.PublicKey, caKey)
 	if err != nil {
 		t.Fatal(err)
@@ -318,7 +319,7 @@ func acceptanceClientCertificate(t *testing.T, now time.Time) (*x509.CertPool, t
 	if err != nil {
 		t.Fatal(err)
 	}
-	clientTemplate := &x509.Certificate{SerialNumber: big.NewInt(202), Subject: pkix.Name{CommonName: "credential-elevation approval adapter"}, NotBefore: now.Add(-time.Hour), NotAfter: now.Add(24 * time.Hour), KeyUsage: x509.KeyUsageDigitalSignature | x509.KeyUsageKeyEncipherment, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}}
+	clientTemplate := &x509.Certificate{SerialNumber: big.NewInt(202), Subject: pkix.Name{CommonName: "credential-elevation approval adapter"}, NotBefore: now.Add(-time.Hour), NotAfter: now.AddDate(10, 0, 0), KeyUsage: x509.KeyUsageDigitalSignature | x509.KeyUsageKeyEncipherment, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}}
 	clientDER, err := x509.CreateCertificate(cryptorand.Reader, clientTemplate, caCertificate, &clientKey.PublicKey, caKey)
 	if err != nil {
 		t.Fatal(err)

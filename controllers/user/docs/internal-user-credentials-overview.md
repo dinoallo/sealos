@@ -12,6 +12,7 @@ Detailed documents:
 - [User CLI guide](internal-user-credentials-cli.md)
 - [Administrator CLI guide](internal-user-admin-cli.md)
 - [Approval adapter guide](internal-user-approval-adapter.md)
+- [Mock E2E test process](internal-user-credentials-mock-e2e.md)
 
 The Chinese introduction is
 [available here](internal-user-credentials-overview.zh-CN.md).

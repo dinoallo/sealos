@@ -11,6 +11,7 @@
 - [用户 CLI 说明](internal-user-credentials-cli.zh-CN.md)
 - [管理员 CLI 说明](internal-user-admin-cli.zh-CN.md)
 - [审批适配器说明](internal-user-approval-adapter.zh-CN.md)
+- [Mock 端到端测试流程](internal-user-credentials-mock-e2e.zh-CN.md)
 
 英文版概览见
 [internal-user-credentials-overview.md](internal-user-credentials-overview.md)。

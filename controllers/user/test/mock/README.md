@@ -4,6 +4,10 @@ This directory contains deployable mock/simulation components that replace
 external dependencies for end-to-end testing of the internal user credentials
 system on Kubernetes.
 
+For the complete local and cluster test runbook, including the required OIDC
+TLS configuration and current adapter limitations, see
+[Internal User Credentials Mock E2E Test Process](../../docs/internal-user-credentials-mock-e2e.md).
+
 ## Components
 
 | Component | Image | Replaces | Description |
