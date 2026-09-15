@@ -87,6 +87,13 @@ func (r *InternalUserWebhook) ValidateUpdate(_ context.Context, oldObj, newObj r
 	if !ok {
 		return nil, errors.New("new object is not an InternalUser")
 	}
+	// Finalizer removal during deletion is an update that must not re-run
+	// identity or issuer allowlist validation. Otherwise removing an issuer
+	// from the allowlist would make its existing InternalUsers impossible to
+	// delete, because cleanup would be blocked by the webhook itself.
+	if newUser.DeletionTimestamp != nil {
+		return nil, nil
+	}
 	if oldUser.Spec.Identity != newUser.Spec.Identity {
 		return nil, errors.New("InternalUser identity is immutable")
 	}
