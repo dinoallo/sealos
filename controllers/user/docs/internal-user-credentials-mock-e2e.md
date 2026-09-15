@@ -120,7 +120,16 @@ Prerequisites:
 - cert-manager or an equivalent certificate provisioning mechanism.
 - A container registry reachable by every node, or another image loading
   mechanism.
+- A trusted proxy in front of the Broker. Every authenticated Broker request
+  must arrive from a peer inside `trusted-proxy-cidrs` and carry exactly one
+  `X-Trusted-Client-IP` header whose value is inside `allowed-client-cidrs`.
+  Production uses Higress; the manual cluster run below starts a test-only
+  local proxy that injects the header.
 - Permission to modify `/etc/hosts` on the workstation running the CLI.
+- Permission to edit the Broker NetworkPolicy so it can reach the mock OIDC
+  provider (section 6.3).
+- `export KUBECONFIG="${KUBECONFIG:-$HOME/.kube/config}"` before running the
+  commands below; the administrator CLI needs an explicit kubeconfig.
 - No production credentials or production approval records.
 
 Expected assertions:
@@ -245,6 +254,13 @@ kubectl -n internal-credential-mock set image deploy/internal-user-cli \
   cli="$REGISTRY/sealos-internal-user-cli:latest"
 ```
 
+Note: build the Broker image from this repository. The internal approval
+endpoint used in section 9.3 (`/v1/internal/credentials/approve`) lives in the
+repository's `cmd/broker`; older or acceptance-only Broker images may return
+HTTP 404 for it. If your registry requires credentials, verify the
+Deployments' `imagePullSecrets` resolve before continuing: a broken pull
+secret produces `ImagePullBackOff` even when the image itself is public.
+
 Wait for all Deployments:
 
 ```sh
@@ -273,10 +289,14 @@ export OIDC_AUDIENCE=test-oidc-audience
 export OIDC_CLIENT_ID=test-oidc-client
 
 export BROKER_HOST=internal-credential-broker.internal-credential-broker.svc
-export BROKER_URL="https://${BROKER_HOST}:9443"
 
 export TEST_SUBJECT=test-user-001
 export API_SERVER="$(kubectl config view --minify -o jsonpath='{.clusters[0].cluster.server}')"
+
+# The CLI talks to the test-only trusted proxy; the administrator CLI talks to
+# the Broker directly through a port-forward.
+export BROKER_PROXY_URL="https://127.0.0.1:19443"
+export BROKER_DIRECT_URL="https://127.0.0.1:9443"
 ```
 
 Create a serving certificate:
@@ -306,6 +326,18 @@ spec:
     kind: Issuer
 YAML
 ```
+
+Wait for the certificate to be issued:
+
+```sh
+kubectl -n "$MOCK_NS" wait --for=condition=Ready certificate/test-oidc-provider-tls --timeout=60s
+```
+
+Note: cert-manager `selfSigned` issues a certificate with an empty subject.
+The Go clients used by the Broker and the CLI verify it correctly when the PEM
+is used as the trust anchor, but `curl --cacert` may fail with
+`couldn't get X509-issuer name`; use `curl -k` for the authorization
+redirect.
 
 Mount the certificate and enable TLS in the provider:
 
@@ -379,9 +411,26 @@ kubectl -n "$MOCK_NS" rollout restart deploy/test-oidc-provider
 kubectl -n "$MOCK_NS" rollout status deploy/test-oidc-provider
 ```
 
-## 6. Configure the Controller and Broker
+## 6. Configure the Controller, Broker, and NetworkPolicy for the mock issuer
 
-Configure the Controller issuer allowlist:
+Snapshot the Broker objects this section modifies so section 10 can restore
+them:
+
+```sh
+mkdir -p /tmp/internal-user-e2e-backup
+kubectl -n "$BROKER_NS" get cm internal-credential-broker-config -o yaml \
+  > /tmp/internal-user-e2e-backup/broker-cm.yaml
+kubectl -n "$BROKER_NS" get deploy internal-credential-broker -o yaml \
+  > /tmp/internal-user-e2e-backup/broker-deploy.yaml
+kubectl -n "$BROKER_NS" get netpol internal-credential-broker-controlled-egress -o yaml \
+  > /tmp/internal-user-e2e-backup/broker-netpol.yaml
+```
+
+The Broker validates tokens for exactly one issuer. Pointing it at the mock
+issuer disables credential issuance for every other issuer (for example a
+concurrently running acceptance stack) until the configuration is restored.
+
+### 6.1 Controller issuer allowlist
 
 ```sh
 kubectl -n "$CTRL_NS" patch cm internal-user-controller-config \
@@ -392,7 +441,14 @@ kubectl -n "$CTRL_NS" rollout restart deploy/internal-user-controller
 kubectl -n "$CTRL_NS" rollout status deploy/internal-user-controller
 ```
 
-Configure the Broker:
+### 6.2 Broker OIDC and source-address configuration
+
+The Broker requires the direct peer to be inside `trusted-proxy-cidrs` and a
+single `X-Trusted-Client-IP` header whose value is inside
+`allowed-client-cidrs`. Production uses Higress for this; the test-only proxy
+in section 6.5 connects to the Broker through a loopback port-forward, so
+`trusted-proxy-cidrs` is loopback and the injected client IP is a test value
+inside the default `10.0.0.0/8` client range:
 
 ```sh
 kubectl -n "$BROKER_NS" patch cm internal-credential-broker-config \
@@ -402,7 +458,11 @@ kubectl -n "$BROKER_NS" patch cm internal-credential-broker-config \
       \"oidc-issuer\": \"${OIDC_ISSUER}\",
       \"oidc-audience\": \"${OIDC_AUDIENCE}\",
       \"oidc-jwks-url\": \"\",
-      \"cluster-server\": \"${API_SERVER}\"
+      \"oidc-ca-file\": \"/etc/broker/oidc-ca/ca.crt\",
+      \"oidc-server-name\": \"${OIDC_HOST}\",
+      \"cluster-server\": \"${API_SERVER}\",
+      \"trusted-proxy-cidrs\": \"127.0.0.0/8\",
+      \"allowed-client-cidrs\": \"10.0.0.0/8\"
     }
   }"
 ```
@@ -434,8 +494,8 @@ kubectl -n "$BROKER_NS" patch deploy internal-credential-broker \
             {
               "name": "broker",
               "env": [
-                {"name": "BROKER_OIDC_CA_FILE", "value": "/etc/broker/oidc-ca/ca.crt"},
-                {"name": "BROKER_OIDC_SERVER_NAME", "value": "test-oidc-provider.internal-credential-mock.svc"}
+                {"name": "BROKER_OIDC_CA_FILE", "valueFrom": {"configMapKeyRef": {"name": "internal-credential-broker-config", "key": "oidc-ca-file"}}},
+                {"name": "BROKER_OIDC_SERVER_NAME", "valueFrom": {"configMapKeyRef": {"name": "internal-credential-broker-config", "key": "oidc-server-name"}}}
               ],
               "volumeMounts": [
                 {"name": "oidc-ca", "mountPath": "/etc/broker/oidc-ca", "readOnly": true}
@@ -449,38 +509,191 @@ kubectl -n "$BROKER_NS" patch deploy internal-credential-broker \
       }
     }
   }'
+```
 
+### 6.3 Allow the Broker to reach the mock OIDC provider
+
+The default `config/broker/networkpolicy.yaml` egress rules only allow the
+acceptance OIDC service. Add the mock provider Pod and Service IP before
+starting the flow:
+
+```sh
+export MOCK_OIDC_IP="$(kubectl -n "$MOCK_NS" get svc test-oidc-provider -o jsonpath='{.spec.clusterIP}')"
+
+cat > /tmp/broker-mock-egress.json <<EOF
+{"spec":{"egress":[
+  {"ports":[{"port":53,"protocol":"UDP"},{"port":53,"protocol":"TCP"}],
+   "to":[{"namespaceSelector":{"matchLabels":{"kubernetes.io/metadata.name":"kube-system"}},"podSelector":{"matchLabels":{"k8s-app":"kube-dns"}}}]},
+  {"ports":[{"port":443,"protocol":"TCP"}],"to":[{"ipBlock":{"cidr":"10.192.0.1/32"}}]},
+  {"ports":[{"port":30443,"protocol":"TCP"}],"to":[{"ipBlock":{"cidr":"192.168.128.123/32"}}]},
+  {"ports":[{"port":8443,"protocol":"TCP"}],
+   "to":[{"namespaceSelector":{"matchLabels":{"kubernetes.io/metadata.name":"internal-credential-broker"}},"podSelector":{"matchLabels":{"app.kubernetes.io/name":"acceptance-oidc"}}}]},
+  {"ports":[{"port":8080,"protocol":"TCP"},{"port":8443,"protocol":"TCP"}],
+   "to":[{"namespaceSelector":{"matchLabels":{"kubernetes.io/metadata.name":"internal-credential-mock"}},"podSelector":{"matchLabels":{"app.kubernetes.io/name":"test-oidc-provider"}}}]},
+  {"ports":[{"port":8443,"protocol":"TCP"}],"to":[{"ipBlock":{"cidr":"${MOCK_OIDC_IP}/32"}}]}
+]}}
+EOF
+
+kubectl -n "$BROKER_NS" patch netpol internal-credential-broker-controlled-egress \
+  --type=merge --patch-file /tmp/broker-mock-egress.json
+```
+
+`10.192.0.1` and `192.168.128.123` are this acceptance cluster's Kubernetes
+Service IP and control-plane address. Replace them with your cluster's values
+(or drop those rules) before reusing the runbook on another cluster.
+
+### 6.4 Enable the Broker internal approval endpoint
+
+The elevated workflow submits the already-approved record over mTLS. Generate
+a test CA and client certificate:
+
+```sh
+mkdir -p /tmp/e2e-pki
+cd /tmp/e2e-pki
+
+openssl req -x509 -newkey rsa:2048 -nodes -days 3650 \
+  -keyout ca.key -out ca.crt \
+  -subj "/CN=internal-user-e2e-approval-ca"
+
+openssl req -newkey rsa:2048 -nodes \
+  -keyout client.key -out client.csr \
+  -subj "/CN=internal-user-e2e-approval-adapter"
+
+openssl x509 -req -in client.csr \
+  -CA ca.crt -CAkey ca.key -CAcreateserial \
+  -out client.crt -days 3650 \
+  -extfile <(printf "extendedKeyUsage=clientAuth\n")
+```
+
+Create the Broker client CA Secret and enable the endpoint:
+
+```sh
+kubectl -n "$BROKER_NS" create secret generic \
+  internal-credential-broker-client-ca \
+  --from-file=ca.crt=/tmp/e2e-pki/ca.crt \
+  --dry-run=client -o yaml | kubectl apply -f -
+
+kubectl -n "$BROKER_NS" patch cm internal-credential-broker-config \
+  --type=merge \
+  -p '{"data":{"internal-client-ca-file":"/etc/broker/internal-client-ca/ca.crt"}}'
+```
+
+`config/broker/deployment.yaml` already mounts
+`internal-credential-broker-client-ca` (optional) at
+`/etc/broker/internal-client-ca`. If the Broker was deployed from a different
+manifest, add that volume and mount before restarting.
+
+### 6.5 Restart the Broker and start the test-only trusted proxy
+
+```sh
 kubectl -n "$BROKER_NS" rollout restart deploy/internal-credential-broker
 kubectl -n "$BROKER_NS" rollout status deploy/internal-credential-broker
 ```
 
-Add a stable Service port for local testing:
+Expose the Broker locally (leave this running):
 
 ```sh
-kubectl -n "$BROKER_NS" patch svc internal-credential-broker \
-  --type=merge \
-  -p '{"spec":{"ports":[{"name":"https-e2e","port":9443,"targetPort":"https"}]}}'
+kubectl -n "$BROKER_NS" port-forward svc/internal-credential-broker 9443:443
+```
+
+Generate a local certificate for the proxy and save the proxy script:
+
+```sh
+openssl req -x509 -newkey rsa:2048 -nodes -days 30 \
+  -keyout /tmp/trusted-proxy.key -out /tmp/trusted-proxy.crt \
+  -subj "/CN=127.0.0.1" -addext "subjectAltName=IP:127.0.0.1"
+
+cat > /tmp/trusted_proxy.py <<'PY'
+import http.client, ssl, sys
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+UPSTREAM_HOST = "127.0.0.1"
+UPSTREAM_PORT = 9443
+CLIENT_IP = "10.0.0.5"
+
+class Handler(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+    server_version = "test-trusted-proxy"
+
+    def _proxy(self):
+        length = int(self.headers.get("Content-Length") or 0)
+        body = self.rfile.read(length) if length else None
+        ctx = ssl._create_unverified_context()
+        conn = http.client.HTTPSConnection(UPSTREAM_HOST, UPSTREAM_PORT, context=ctx, timeout=30)
+        headers = {k: v for k, v in self.headers.items()
+                   if k.lower() not in ("host", "content-length", "connection")}
+        headers["X-Trusted-Client-IP"] = CLIENT_IP
+        headers["Host"] = "internal-credential-broker.internal-credential-broker.svc"
+        if body is not None:
+            headers["Content-Length"] = str(len(body))
+        try:
+            conn.request(self.command, self.path, body=body, headers=headers)
+            resp = conn.getresponse()
+            data = resp.read()
+            self.send_response(resp.status)
+            for k, v in resp.getheaders():
+                if k.lower() in ("transfer-encoding", "connection", "content-length"):
+                    continue
+                self.send_header(k, v)
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+        except Exception as exc:  # noqa: BLE001
+            sys.stderr.write("proxy error: %s\n" % exc)
+            sys.stderr.flush()
+            self.send_response(502)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+        finally:
+            conn.close()
+
+    do_GET = _proxy
+    do_POST = _proxy
+    do_DELETE = _proxy
+
+    def log_message(self, *args):
+        pass
+
+ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+ctx.load_cert_chain("/tmp/trusted-proxy.crt", "/tmp/trusted-proxy.key")
+ctx.set_alpn_protocols(["http/1.1"])
+srv = ThreadingHTTPServer(("127.0.0.1", 19443), Handler)
+srv.socket = ctx.wrap_socket(srv.socket, server_side=True)
+print("trusted proxy listening on 127.0.0.1:19443", flush=True)
+srv.serve_forever()
+
+PY
+```
+
+Run the proxy (leave this running):
+
+```sh
+python3 /tmp/trusted_proxy.py
 ```
 
 ## 7. Prepare local CLI access and create an InternalUser
 
-Map the in-cluster hostnames to the workstation loopback interface:
+Map the mock OIDC hostname to the workstation loopback interface. The Broker
+is reached through the local trusted proxy on `127.0.0.1:19443`, so it does
+not need a hosts entry:
 
 ```sh
 sudo tee -a /etc/hosts >/dev/null <<EOF
 127.0.0.1 ${OIDC_HOST}
-127.0.0.1 ${BROKER_HOST}
 EOF
 ```
 
-Start two long-running port forwards in separate terminals:
+Keep these long-running processes in separate terminals:
 
 ```sh
-# Terminal A
+# Terminal A: mock OIDC provider
 kubectl -n "$MOCK_NS" port-forward svc/test-oidc-provider 8443:8443
 
-# Terminal B
-kubectl -n "$BROKER_NS" port-forward svc/internal-credential-broker 9443:9443
+# Terminal B: Broker (the trusted proxy forwards to this port-forward)
+kubectl -n "$BROKER_NS" port-forward svc/internal-credential-broker 9443:443
+
+# Terminal C: test-only trusted proxy from section 6.5
+python3 /tmp/trusted_proxy.py
 ```
 
 Export the serving certificates:
@@ -547,10 +760,12 @@ Build and run the user CLI:
 ```sh
 make build-internal-user-cli TARGETARCH=amd64 GOOS="$(go env GOOS)"
 
+# Terminals B (Broker port-forward) and C (trusted proxy) must be running.
+# The CLI talks to the proxy, which injects X-Trusted-Client-IP.
 ./bin/internal-user-cli-amd64 \
-  --broker-url "$BROKER_URL" \
-  --broker-ca-file /tmp/broker-ca.crt \
-  --broker-server-name "$BROKER_HOST" \
+  --broker-url "$BROKER_PROXY_URL" \
+  --broker-ca-file /tmp/trusted-proxy.crt \
+  --broker-server-name 127.0.0.1 \
   --oidc-issuer "$OIDC_ISSUER" \
   --oidc-ca-file /tmp/oidc-ca.crt \
   --oidc-server-name "$OIDC_HOST" \
@@ -558,14 +773,16 @@ make build-internal-user-cli TARGETARCH=amd64 GOOS="$(go env GOOS)"
   --login-hint "$TEST_SUBJECT" \
   --requested-ttl-seconds 600 \
   --output /tmp/base.kubeconfig \
-  --no-browser
+  --no-browser > /tmp/base-cli.out 2>&1 &
+
+until AUTH_URL="$(grep -o 'https://[^ ]*' /tmp/base-cli.out | head -1)" && [ -n "$AUTH_URL" ]; do sleep 1; done
+curl -k -sL "$AUTH_URL" >/dev/null
+wait
+cat /tmp/base-cli.out
 ```
 
-Open the printed authorization URL in a browser, or follow it with curl:
-
-```sh
-curl -kL "<printed-authorization-url>"
-```
+For interactive use, run the same command without the `> /tmp/base-cli.out
+2>&1 &` suffix and open the printed authorization URL in a browser.
 
 Expected output includes the lease ID, profile, username, and expiration.
 Record the lease ID:
@@ -642,41 +859,8 @@ kubectl -n "$MOCK_NS" exec deploy/internal-user-cli -- \
 
 ### 9.2 Enable the Broker internal mTLS endpoint
 
-Generate a test CA and client certificate:
-
-```sh
-mkdir -p /tmp/e2e-pki
-cd /tmp/e2e-pki
-
-openssl req -x509 -newkey rsa:2048 -nodes -days 3650 \
-  -keyout ca.key -out ca.crt \
-  -subj "/CN=internal-user-e2e-approval-ca"
-
-openssl req -newkey rsa:2048 -nodes \
-  -keyout client.key -out client.csr \
-  -subj "/CN=internal-user-e2e-approval-adapter"
-
-openssl x509 -req -in client.csr \
-  -CA ca.crt -CAkey ca.key -CAcreateserial \
-  -out client.crt -days 3650 \
-  -extfile <(printf "extendedKeyUsage=clientAuth\n")
-```
-
-Create the Broker client CA Secret and enable the endpoint:
-
-```sh
-kubectl -n "$BROKER_NS" create secret generic \
-  internal-credential-broker-client-ca \
-  --from-file=ca.crt=/tmp/e2e-pki/ca.crt \
-  --dry-run=client -o yaml | kubectl apply -f -
-
-kubectl -n "$BROKER_NS" patch cm internal-credential-broker-config \
-  --type=merge \
-  -p '{"data":{"internal-client-ca-file":"/etc/broker/internal-client-ca/ca.crt"}}'
-
-kubectl -n "$BROKER_NS" rollout restart deploy/internal-credential-broker
-kubectl -n "$BROKER_NS" rollout status deploy/internal-credential-broker
-```
+This is already done in section 6.4. If the Broker was restored since then,
+repeat section 6.4 before continuing.
 
 ### 9.3 Submit the approved record to the Broker
 
@@ -687,7 +871,7 @@ cd "$REPO_ROOT/controllers/user"
   --kubeconfig "$KUBECONFIG" \
   --issuer "$OIDC_ISSUER" \
   --subject "$TEST_SUBJECT" \
-  --broker-url "$BROKER_URL" \
+  --broker-url "$BROKER_DIRECT_URL" \
   --broker-ca-file /tmp/broker-ca.crt \
   --broker-server-name "$BROKER_HOST" \
   --client-cert-file /tmp/e2e-pki/client.crt \
@@ -726,10 +910,11 @@ status.bindingRef = null
 ### 9.4 Redeem the elevated reference
 
 ```sh
+# Terminals B (Broker port-forward) and C (trusted proxy) must be running.
 ./bin/internal-user-cli-amd64 elevated redeem \
-  --broker-url "$BROKER_URL" \
-  --broker-ca-file /tmp/broker-ca.crt \
-  --broker-server-name "$BROKER_HOST" \
+  --broker-url "$BROKER_PROXY_URL" \
+  --broker-ca-file /tmp/trusted-proxy.crt \
+  --broker-server-name 127.0.0.1 \
   --oidc-issuer "$OIDC_ISSUER" \
   --oidc-ca-file /tmp/oidc-ca.crt \
   --oidc-server-name "$OIDC_HOST" \
@@ -737,7 +922,12 @@ status.bindingRef = null
   --login-hint "$TEST_SUBJECT" \
   --approval-reference "$APPROVAL_REFERENCE" \
   --output /tmp/elevated.kubeconfig \
-  --no-browser
+  --no-browser > /tmp/elevated-cli.out 2>&1 &
+
+until AUTH_URL="$(grep -o 'https://[^ ]*' /tmp/elevated-cli.out | head -1)" && [ -n "$AUTH_URL" ]; do sleep 1; done
+curl -k -sL "$AUTH_URL" >/dev/null
+wait
+cat /tmp/elevated-cli.out
 ```
 
 Expected lease state:
@@ -797,10 +987,11 @@ kubectl --kubeconfig /tmp/elevated.kubeconfig auth can-i \
 Run the same redemption again with a different output path:
 
 ```sh
+# Terminals B (Broker port-forward) and C (trusted proxy) must be running.
 ./bin/internal-user-cli-amd64 elevated redeem \
-  --broker-url "$BROKER_URL" \
-  --broker-ca-file /tmp/broker-ca.crt \
-  --broker-server-name "$BROKER_HOST" \
+  --broker-url "$BROKER_PROXY_URL" \
+  --broker-ca-file /tmp/trusted-proxy.crt \
+  --broker-server-name 127.0.0.1 \
   --oidc-issuer "$OIDC_ISSUER" \
   --oidc-ca-file /tmp/oidc-ca.crt \
   --oidc-server-name "$OIDC_HOST" \
@@ -808,7 +999,12 @@ Run the same redemption again with a different output path:
   --login-hint "$TEST_SUBJECT" \
   --approval-reference "$APPROVAL_REFERENCE" \
   --output /tmp/elevated-replay.kubeconfig \
-  --no-browser
+  --no-browser > /tmp/elevated-replay.out 2>&1 &
+
+until AUTH_URL="$(grep -o 'https://[^ ]*' /tmp/elevated-replay.out | head -1)" && [ -n "$AUTH_URL" ]; do sleep 1; done
+curl -k -sL "$AUTH_URL" >/dev/null
+wait || true
+grep 'Broker returned HTTP 409' /tmp/elevated-replay.out
 ```
 
 Expected: `Broker returned HTTP 409`. There must be no second TokenRequest and
@@ -855,6 +1051,52 @@ Remove the mock Deployment:
 ```sh
 kubectl -n "$MOCK_NS" delete -k "$REPO_ROOT/controllers/user/test/mock"
 ```
+
+Restore the Broker. Stop the proxy and port-forwards (Ctrl-C in terminals B
+and C), remove the temporary hosts entry, delete the temporary CA resources,
+and restore the objects snapshotted at the start of section 6:
+
+```sh
+sudo sed -i '/test-oidc-provider.internal-credential-mock.svc/d' /etc/hosts
+
+kubectl -n "$BROKER_NS" delete configmap test-oidc-ca --ignore-not-found
+kubectl -n "$BROKER_NS" delete secret internal-credential-broker-client-ca --ignore-not-found
+
+for f in broker-cm broker-deploy broker-netpol; do
+  python3 - "$f" <<'PY'
+import json, sys, yaml
+name = sys.argv[1]
+path = f"/tmp/internal-user-e2e-backup/{name}.yaml"
+doc = yaml.safe_load(open(path))
+meta = doc.get("metadata", {})
+for key in ("resourceVersion", "uid", "creationTimestamp", "generation", "managedFields"):
+    meta.pop(key, None)
+doc.pop("status", None)
+json.dump(doc, open(f"/tmp/internal-user-e2e-backup/{name}.json", "w"))
+PY
+done
+
+kubectl apply -f /tmp/internal-user-e2e-backup/broker-cm.json
+kubectl apply -f /tmp/internal-user-e2e-backup/broker-netpol.json
+kubectl apply -f /tmp/internal-user-e2e-backup/broker-deploy.json
+```
+
+`kubectl apply` does not remove fields added to the live object by the
+strategic patches in sections 6.2 and 6.4. Verify the restored Deployment and
+remove the mock-only items explicitly if they are still present:
+
+```sh
+kubectl -n "$BROKER_NS" get deploy internal-credential-broker -o json \
+  | jq -r '.spec.template.spec.containers[0].env[].name,
+           (.spec.template.spec.volumes[] | .name)'
+```
+
+The restored Broker must not reference `test-oidc-ca` or
+`internal-credential-broker-client-ca`, must not set
+`BROKER_INTERNAL_CLIENT_CA_FILE`, and must not keep
+`internal-client-ca-file` in its ConfigMap. Remove them with a JSON patch if
+the backup did not include them. When in doubt, delete and recreate the
+Deployment from the restored manifest.
 
 ## 11. Full adapter and MailHog path
 

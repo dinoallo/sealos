@@ -113,7 +113,14 @@ internal-user-controller
 - `kubectl`、Docker、OpenSSL、Python 3 和兼容的 Go toolchain。
 - cert-manager 或等价证书签发机制。
 - 所有节点都能访问的镜像仓库，或其他镜像加载机制。
+- Broker 前面需要一个可信代理。每个需要认证的 Broker 请求都必须来自
+  `trusted-proxy-cidrs` 内的 peer，并携带且只携带一个 `X-Trusted-Client-IP` 头，
+  其值落在 `allowed-client-cidrs` 内。生产环境使用 Higress；本文的手工集群流程
+  会启动一个仅用于测试的本地代理来注入该头。
 - 允许修改运行 CLI 的工作机上的 `/etc/hosts`。
+- 允许修改 Broker NetworkPolicy，使其能访问 mock OIDC provider（6.3 节）。
+- 运行下列命令前执行 `export KUBECONFIG="${KUBECONFIG:-$HOME/.kube/config}"`；
+  管理员 CLI 需要显式 kubeconfig。
 - 不得使用生产凭据或生产审批记录。
 
 预期断言：
@@ -238,6 +245,12 @@ kubectl -n internal-credential-mock set image deploy/internal-user-cli \
   cli="$REGISTRY/sealos-internal-user-cli:latest"
 ```
 
+注意：Broker 镜像必须从本仓库构建。9.3 节使用的内部审批 endpoint
+（`/v1/internal/credentials/approve`）位于仓库的 `cmd/broker`；更早或只用于
+acceptance 的 Broker 镜像可能对该路径返回 HTTP 404。如果镜像仓库需要认证，
+请先确认 Deployment 的 `imagePullSecrets` 可用；失效的 pull secret 会导致
+`ImagePullBackOff`，即使镜像本身可以被匿名拉取。
+
 等待所有 Deployment：
 
 ```sh
@@ -266,10 +279,13 @@ export OIDC_AUDIENCE=test-oidc-audience
 export OIDC_CLIENT_ID=test-oidc-client
 
 export BROKER_HOST=internal-credential-broker.internal-credential-broker.svc
-export BROKER_URL="https://${BROKER_HOST}:9443"
 
 export TEST_SUBJECT=test-user-001
 export API_SERVER="$(kubectl config view --minify -o jsonpath='{.clusters[0].cluster.server}')"
+
+# CLI 访问仅用于测试的可信代理；管理员 CLI 通过 port-forward 直连 Broker。
+export BROKER_PROXY_URL="https://127.0.0.1:19443"
+export BROKER_DIRECT_URL="https://127.0.0.1:9443"
 ```
 
 创建服务端证书：
@@ -299,6 +315,16 @@ spec:
     kind: Issuer
 YAML
 ```
+
+等待证书签发：
+
+```sh
+kubectl -n "$MOCK_NS" wait --for=condition=Ready certificate/test-oidc-provider-tls --timeout=60s
+```
+
+注意：cert-manager `selfSigned` 签发的证书 subject 为空。Broker 和 CLI 使用的 Go
+客户端把该 PEM 当作信任锚时可以正常校验，但 `curl --cacert` 可能报
+`couldn't get X509-issuer name`；授权跳转请使用 `curl -k`。
 
 挂载证书并启用 TLS：
 
@@ -372,9 +398,23 @@ kubectl -n "$MOCK_NS" rollout restart deploy/test-oidc-provider
 kubectl -n "$MOCK_NS" rollout status deploy/test-oidc-provider
 ```
 
-## 6. 配置 Controller 和 Broker
+## 6. 为 mock issuer 配置 Controller、Broker 和 NetworkPolicy
 
-配置 Controller issuer allowlist：
+本节修改 Broker 之前，先备份将要改动的对象，供第 10 节恢复：
+
+```sh
+mkdir -p /tmp/internal-user-e2e-backup
+kubectl -n "$BROKER_NS" get cm internal-credential-broker-config -o yaml \
+  > /tmp/internal-user-e2e-backup/broker-cm.yaml
+kubectl -n "$BROKER_NS" get deploy internal-credential-broker -o yaml \
+  > /tmp/internal-user-e2e-backup/broker-deploy.yaml
+kubectl -n "$BROKER_NS" get netpol internal-credential-broker-controlled-egress -o yaml \
+  > /tmp/internal-user-e2e-backup/broker-netpol.yaml
+```
+
+Broker 只校验一个 issuer。把它指向 mock issuer 期间，其他 issuer（例如同时在跑的 acceptance 栈）无法发放凭据，直到配置被恢复。
+
+### 6.1 Controller issuer allowlist
 
 ```sh
 kubectl -n "$CTRL_NS" patch cm internal-user-controller-config \
@@ -385,7 +425,13 @@ kubectl -n "$CTRL_NS" rollout restart deploy/internal-user-controller
 kubectl -n "$CTRL_NS" rollout status deploy/internal-user-controller
 ```
 
-配置 Broker：
+### 6.2 Broker 的 OIDC 与源地址配置
+
+Broker 要求直连 peer 落在 `trusted-proxy-cidrs` 内，并且请求必须携带且只携带一个
+`X-Trusted-Client-IP` 头，其值落在 `allowed-client-cidrs` 内。生产环境由 Higress
+注入该头；本文的 6.5 节用一个仅用于测试的本地代理扮演该角色，它通过 loopback
+port-forward 连接 Broker，因此 peer 是 loopback，注入的客户端 IP 取默认
+`10.0.0.0/8` 范围内的测试值：
 
 ```sh
 kubectl -n "$BROKER_NS" patch cm internal-credential-broker-config \
@@ -395,7 +441,11 @@ kubectl -n "$BROKER_NS" patch cm internal-credential-broker-config \
       \"oidc-issuer\": \"${OIDC_ISSUER}\",
       \"oidc-audience\": \"${OIDC_AUDIENCE}\",
       \"oidc-jwks-url\": \"\",
-      \"cluster-server\": \"${API_SERVER}\"
+      \"oidc-ca-file\": \"/etc/broker/oidc-ca/ca.crt\",
+      \"oidc-server-name\": \"${OIDC_HOST}\",
+      \"cluster-server\": \"${API_SERVER}\",
+      \"trusted-proxy-cidrs\": \"127.0.0.0/8\",
+      \"allowed-client-cidrs\": \"10.0.0.0/8\"
     }
   }"
 ```
@@ -427,8 +477,8 @@ kubectl -n "$BROKER_NS" patch deploy internal-credential-broker \
             {
               "name": "broker",
               "env": [
-                {"name": "BROKER_OIDC_CA_FILE", "value": "/etc/broker/oidc-ca/ca.crt"},
-                {"name": "BROKER_OIDC_SERVER_NAME", "value": "test-oidc-provider.internal-credential-mock.svc"}
+                {"name": "BROKER_OIDC_CA_FILE", "valueFrom": {"configMapKeyRef": {"name": "internal-credential-broker-config", "key": "oidc-ca-file"}}},
+                {"name": "BROKER_OIDC_SERVER_NAME", "valueFrom": {"configMapKeyRef": {"name": "internal-credential-broker-config", "key": "oidc-server-name"}}}
               ],
               "volumeMounts": [
                 {"name": "oidc-ca", "mountPath": "/etc/broker/oidc-ca", "readOnly": true}
@@ -442,38 +492,186 @@ kubectl -n "$BROKER_NS" patch deploy internal-credential-broker \
       }
     }
   }'
+```
 
+### 6.3 允许 Broker 访问 mock OIDC provider
+
+`config/broker/networkpolicy.yaml` 默认的 egress 规则只允许 acceptance OIDC。
+开始流程前需要追加 mock provider 的 Pod 和 Service IP：
+
+```sh
+export MOCK_OIDC_IP="$(kubectl -n "$MOCK_NS" get svc test-oidc-provider -o jsonpath='{.spec.clusterIP}')"
+
+cat > /tmp/broker-mock-egress.json <<EOF
+{"spec":{"egress":[
+  {"ports":[{"port":53,"protocol":"UDP"},{"port":53,"protocol":"TCP"}],
+   "to":[{"namespaceSelector":{"matchLabels":{"kubernetes.io/metadata.name":"kube-system"}},"podSelector":{"matchLabels":{"k8s-app":"kube-dns"}}}]},
+  {"ports":[{"port":443,"protocol":"TCP"}],"to":[{"ipBlock":{"cidr":"10.192.0.1/32"}}]},
+  {"ports":[{"port":30443,"protocol":"TCP"}],"to":[{"ipBlock":{"cidr":"192.168.128.123/32"}}]},
+  {"ports":[{"port":8443,"protocol":"TCP"}],
+   "to":[{"namespaceSelector":{"matchLabels":{"kubernetes.io/metadata.name":"internal-credential-broker"}},"podSelector":{"matchLabels":{"app.kubernetes.io/name":"acceptance-oidc"}}}]},
+  {"ports":[{"port":8080,"protocol":"TCP"},{"port":8443,"protocol":"TCP"}],
+   "to":[{"namespaceSelector":{"matchLabels":{"kubernetes.io/metadata.name":"internal-credential-mock"}},"podSelector":{"matchLabels":{"app.kubernetes.io/name":"test-oidc-provider"}}}]},
+  {"ports":[{"port":8443,"protocol":"TCP"}],"to":[{"ipBlock":{"cidr":"${MOCK_OIDC_IP}/32"}}]}
+]}}
+EOF
+
+kubectl -n "$BROKER_NS" patch netpol internal-credential-broker-controlled-egress \
+  --type=merge --patch-file /tmp/broker-mock-egress.json
+```
+
+其中 `10.192.0.1` 和 `192.168.128.123` 是本 acceptance 集群的 Kubernetes
+Service IP 和控制面地址；在其它集群复用时请替换成本集群的值（或删除这两条规则）。
+
+### 6.4 启用 Broker 内部审批 endpoint
+
+elevated 流程通过 mTLS 提交已审批记录。先生成测试 CA 和客户端证书：
+
+```sh
+mkdir -p /tmp/e2e-pki
+cd /tmp/e2e-pki
+
+openssl req -x509 -newkey rsa:2048 -nodes -days 3650 \
+  -keyout ca.key -out ca.crt \
+  -subj "/CN=internal-user-e2e-approval-ca"
+
+openssl req -newkey rsa:2048 -nodes \
+  -keyout client.key -out client.csr \
+  -subj "/CN=internal-user-e2e-approval-adapter"
+
+openssl x509 -req -in client.csr \
+  -CA ca.crt -CAkey ca.key -CAcreateserial \
+  -out client.crt -days 3650 \
+  -extfile <(printf "extendedKeyUsage=clientAuth\n")
+```
+
+创建 Broker client CA Secret 并启用 endpoint：
+
+```sh
+kubectl -n "$BROKER_NS" create secret generic \
+  internal-credential-broker-client-ca \
+  --from-file=ca.crt=/tmp/e2e-pki/ca.crt \
+  --dry-run=client -o yaml | kubectl apply -f -
+
+kubectl -n "$BROKER_NS" patch cm internal-credential-broker-config \
+  --type=merge \
+  -p '{"data":{"internal-client-ca-file":"/etc/broker/internal-client-ca/ca.crt"}}'
+```
+
+`config/broker/deployment.yaml` 已把 `internal-credential-broker-client-ca`
+（optional）挂载到 `/etc/broker/internal-client-ca`。如果 Broker 是用其它清单部署的，
+需要先补上该 volume 和 mount。
+
+### 6.5 重启 Broker 并启动仅用于测试的可信代理
+
+```sh
 kubectl -n "$BROKER_NS" rollout restart deploy/internal-credential-broker
 kubectl -n "$BROKER_NS" rollout status deploy/internal-credential-broker
 ```
 
-增加一个用于本地测试的稳定 Service 端口：
+把 Broker 暴露到本地（保持运行）：
 
 ```sh
-kubectl -n "$BROKER_NS" patch svc internal-credential-broker \
-  --type=merge \
-  -p '{"spec":{"ports":[{"name":"https-e2e","port":9443,"targetPort":"https"}]}}'
+kubectl -n "$BROKER_NS" port-forward svc/internal-credential-broker 9443:443
+```
+
+生成本地代理证书并写入代理脚本：
+
+```sh
+openssl req -x509 -newkey rsa:2048 -nodes -days 30 \
+  -keyout /tmp/trusted-proxy.key -out /tmp/trusted-proxy.crt \
+  -subj "/CN=127.0.0.1" -addext "subjectAltName=IP:127.0.0.1"
+
+cat > /tmp/trusted_proxy.py <<'PY'
+import http.client, ssl, sys
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+UPSTREAM_HOST = "127.0.0.1"
+UPSTREAM_PORT = 9443
+CLIENT_IP = "10.0.0.5"
+
+class Handler(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+    server_version = "test-trusted-proxy"
+
+    def _proxy(self):
+        length = int(self.headers.get("Content-Length") or 0)
+        body = self.rfile.read(length) if length else None
+        ctx = ssl._create_unverified_context()
+        conn = http.client.HTTPSConnection(UPSTREAM_HOST, UPSTREAM_PORT, context=ctx, timeout=30)
+        headers = {k: v for k, v in self.headers.items()
+                   if k.lower() not in ("host", "content-length", "connection")}
+        headers["X-Trusted-Client-IP"] = CLIENT_IP
+        headers["Host"] = "internal-credential-broker.internal-credential-broker.svc"
+        if body is not None:
+            headers["Content-Length"] = str(len(body))
+        try:
+            conn.request(self.command, self.path, body=body, headers=headers)
+            resp = conn.getresponse()
+            data = resp.read()
+            self.send_response(resp.status)
+            for k, v in resp.getheaders():
+                if k.lower() in ("transfer-encoding", "connection", "content-length"):
+                    continue
+                self.send_header(k, v)
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+        except Exception as exc:  # noqa: BLE001
+            sys.stderr.write("proxy error: %s\n" % exc)
+            sys.stderr.flush()
+            self.send_response(502)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+        finally:
+            conn.close()
+
+    do_GET = _proxy
+    do_POST = _proxy
+    do_DELETE = _proxy
+
+    def log_message(self, *args):
+        pass
+
+ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+ctx.load_cert_chain("/tmp/trusted-proxy.crt", "/tmp/trusted-proxy.key")
+ctx.set_alpn_protocols(["http/1.1"])
+srv = ThreadingHTTPServer(("127.0.0.1", 19443), Handler)
+srv.socket = ctx.wrap_socket(srv.socket, server_side=True)
+print("trusted proxy listening on 127.0.0.1:19443", flush=True)
+srv.serve_forever()
+
+PY
+```
+
+运行代理（保持运行）：
+
+```sh
+python3 /tmp/trusted_proxy.py
 ```
 
 ## 7. 准备本地 CLI 访问并创建 InternalUser
 
-将集群内部 hostname 映射到工作机 loopback：
+将 mock OIDC 的 hostname 映射到工作机 loopback。Broker 通过本地可信代理
+`127.0.0.1:19443` 访问，因此不需要为 Broker 配置 hosts：
 
 ```sh
 sudo tee -a /etc/hosts >/dev/null <<EOF
 127.0.0.1 ${OIDC_HOST}
-127.0.0.1 ${BROKER_HOST}
 EOF
 ```
 
-在两个独立终端中启动长期运行的 port-forward：
+在独立终端中保持以下进程运行：
 
 ```sh
-# Terminal A
+# Terminal A: mock OIDC provider
 kubectl -n "$MOCK_NS" port-forward svc/test-oidc-provider 8443:8443
 
-# Terminal B
-kubectl -n "$BROKER_NS" port-forward svc/internal-credential-broker 9443:9443
+# Terminal B: Broker（可信代理转发到该 port-forward）
+kubectl -n "$BROKER_NS" port-forward svc/internal-credential-broker 9443:443
+
+# Terminal C: 6.5 节的仅测试用可信代理
+python3 /tmp/trusted_proxy.py
 ```
 
 导出服务端证书：
@@ -540,10 +738,12 @@ ClusterRoleBinding.roleRef.name = internal-user-base-readonly-v1
 ```sh
 make build-internal-user-cli TARGETARCH=amd64 GOOS="$(go env GOOS)"
 
+# 需要 Terminal B（Broker port-forward）和 Terminal C（可信代理）在运行。
+# CLI 访问代理，由代理注入 X-Trusted-Client-IP。
 ./bin/internal-user-cli-amd64 \
-  --broker-url "$BROKER_URL" \
-  --broker-ca-file /tmp/broker-ca.crt \
-  --broker-server-name "$BROKER_HOST" \
+  --broker-url "$BROKER_PROXY_URL" \
+  --broker-ca-file /tmp/trusted-proxy.crt \
+  --broker-server-name 127.0.0.1 \
   --oidc-issuer "$OIDC_ISSUER" \
   --oidc-ca-file /tmp/oidc-ca.crt \
   --oidc-server-name "$OIDC_HOST" \
@@ -551,14 +751,16 @@ make build-internal-user-cli TARGETARCH=amd64 GOOS="$(go env GOOS)"
   --login-hint "$TEST_SUBJECT" \
   --requested-ttl-seconds 600 \
   --output /tmp/base.kubeconfig \
-  --no-browser
+  --no-browser > /tmp/base-cli.out 2>&1 &
+
+until AUTH_URL="$(grep -o 'https://[^ ]*' /tmp/base-cli.out | head -1)" && [ -n "$AUTH_URL" ]; do sleep 1; done
+curl -k -sL "$AUTH_URL" >/dev/null
+wait
+cat /tmp/base-cli.out
 ```
 
-在浏览器中打开打印出的 authorization URL，或使用 curl：
-
-```sh
-curl -kL "<printed-authorization-url>"
-```
+交互使用时，去掉命令行末尾的 `> /tmp/base-cli.out 2>&1 &`，在浏览器中打开
+打印出的 authorization URL 即可。
 
 预期输出包含 lease ID、profile、username 和 expiration。记录 lease ID：
 
@@ -634,41 +836,7 @@ kubectl -n "$MOCK_NS" exec deploy/internal-user-cli -- \
 
 ### 9.2 启用 Broker 内部 mTLS endpoint
 
-生成测试 CA 和客户端证书：
-
-```sh
-mkdir -p /tmp/e2e-pki
-cd /tmp/e2e-pki
-
-openssl req -x509 -newkey rsa:2048 -nodes -days 3650 \
-  -keyout ca.key -out ca.crt \
-  -subj "/CN=internal-user-e2e-approval-ca"
-
-openssl req -newkey rsa:2048 -nodes \
-  -keyout client.key -out client.csr \
-  -subj "/CN=internal-user-e2e-approval-adapter"
-
-openssl x509 -req -in client.csr \
-  -CA ca.crt -CAkey ca.key -CAcreateserial \
-  -out client.crt -days 3650 \
-  -extfile <(printf "extendedKeyUsage=clientAuth\n")
-```
-
-创建 Broker client CA Secret 并启用 endpoint：
-
-```sh
-kubectl -n "$BROKER_NS" create secret generic \
-  internal-credential-broker-client-ca \
-  --from-file=ca.crt=/tmp/e2e-pki/ca.crt \
-  --dry-run=client -o yaml | kubectl apply -f -
-
-kubectl -n "$BROKER_NS" patch cm internal-credential-broker-config \
-  --type=merge \
-  -p '{"data":{"internal-client-ca-file":"/etc/broker/internal-client-ca/ca.crt"}}'
-
-kubectl -n "$BROKER_NS" rollout restart deploy/internal-credential-broker
-kubectl -n "$BROKER_NS" rollout status deploy/internal-credential-broker
-```
+该步骤已在 6.4 节完成。如果之后恢复过 Broker，请先重新执行 6.4 节。
 
 ### 9.3 将审批记录提交给 Broker
 
@@ -679,7 +847,7 @@ cd "$REPO_ROOT/controllers/user"
   --kubeconfig "$KUBECONFIG" \
   --issuer "$OIDC_ISSUER" \
   --subject "$TEST_SUBJECT" \
-  --broker-url "$BROKER_URL" \
+  --broker-url "$BROKER_DIRECT_URL" \
   --broker-ca-file /tmp/broker-ca.crt \
   --broker-server-name "$BROKER_HOST" \
   --client-cert-file /tmp/e2e-pki/client.crt \
@@ -718,10 +886,11 @@ status.bindingRef = null
 ### 9.4 兑换 elevated reference
 
 ```sh
+# 需要 Terminal B（Broker port-forward）和 Terminal C（可信代理）在运行。
 ./bin/internal-user-cli-amd64 elevated redeem \
-  --broker-url "$BROKER_URL" \
-  --broker-ca-file /tmp/broker-ca.crt \
-  --broker-server-name "$BROKER_HOST" \
+  --broker-url "$BROKER_PROXY_URL" \
+  --broker-ca-file /tmp/trusted-proxy.crt \
+  --broker-server-name 127.0.0.1 \
   --oidc-issuer "$OIDC_ISSUER" \
   --oidc-ca-file /tmp/oidc-ca.crt \
   --oidc-server-name "$OIDC_HOST" \
@@ -729,7 +898,12 @@ status.bindingRef = null
   --login-hint "$TEST_SUBJECT" \
   --approval-reference "$APPROVAL_REFERENCE" \
   --output /tmp/elevated.kubeconfig \
-  --no-browser
+  --no-browser > /tmp/elevated-cli.out 2>&1 &
+
+until AUTH_URL="$(grep -o 'https://[^ ]*' /tmp/elevated-cli.out | head -1)" && [ -n "$AUTH_URL" ]; do sleep 1; done
+curl -k -sL "$AUTH_URL" >/dev/null
+wait
+cat /tmp/elevated-cli.out
 ```
 
 预期 lease 状态：
@@ -789,10 +963,11 @@ kubectl --kubeconfig /tmp/elevated.kubeconfig auth can-i \
 使用不同的输出路径再次执行相同兑换：
 
 ```sh
+# 需要 Terminal B（Broker port-forward）和 Terminal C（可信代理）在运行。
 ./bin/internal-user-cli-amd64 elevated redeem \
-  --broker-url "$BROKER_URL" \
-  --broker-ca-file /tmp/broker-ca.crt \
-  --broker-server-name "$BROKER_HOST" \
+  --broker-url "$BROKER_PROXY_URL" \
+  --broker-ca-file /tmp/trusted-proxy.crt \
+  --broker-server-name 127.0.0.1 \
   --oidc-issuer "$OIDC_ISSUER" \
   --oidc-ca-file /tmp/oidc-ca.crt \
   --oidc-server-name "$OIDC_HOST" \
@@ -800,7 +975,12 @@ kubectl --kubeconfig /tmp/elevated.kubeconfig auth can-i \
   --login-hint "$TEST_SUBJECT" \
   --approval-reference "$APPROVAL_REFERENCE" \
   --output /tmp/elevated-replay.kubeconfig \
-  --no-browser
+  --no-browser > /tmp/elevated-replay.out 2>&1 &
+
+until AUTH_URL="$(grep -o 'https://[^ ]*' /tmp/elevated-replay.out | head -1)" && [ -n "$AUTH_URL" ]; do sleep 1; done
+curl -k -sL "$AUTH_URL" >/dev/null
+wait || true
+grep 'Broker returned HTTP 409' /tmp/elevated-replay.out
 ```
 
 预期：`Broker returned HTTP 409`。不能出现第二次 TokenRequest，也不能产生
@@ -846,6 +1026,49 @@ kubectl delete internaluser "$IU_NAME" --ignore-not-found
 ```sh
 kubectl -n "$MOCK_NS" delete -k "$REPO_ROOT/controllers/user/test/mock"
 ```
+
+恢复 Broker。先停止代理和 port-forward（在 Terminal B/C 中 Ctrl-C），移除临时
+hosts 条目、删除临时 CA 资源，并恢复第 6 节开始时备份的对象：
+
+```sh
+sudo sed -i '/test-oidc-provider.internal-credential-mock.svc/d' /etc/hosts
+
+kubectl -n "$BROKER_NS" delete configmap test-oidc-ca --ignore-not-found
+kubectl -n "$BROKER_NS" delete secret internal-credential-broker-client-ca --ignore-not-found
+
+for f in broker-cm broker-deploy broker-netpol; do
+  python3 - "$f" <<'PY'
+import json, sys, yaml
+name = sys.argv[1]
+path = f"/tmp/internal-user-e2e-backup/{name}.yaml"
+doc = yaml.safe_load(open(path))
+meta = doc.get("metadata", {})
+for key in ("resourceVersion", "uid", "creationTimestamp", "generation", "managedFields"):
+    meta.pop(key, None)
+doc.pop("status", None)
+json.dump(doc, open(f"/tmp/internal-user-e2e-backup/{name}.json", "w"))
+PY
+done
+
+kubectl apply -f /tmp/internal-user-e2e-backup/broker-cm.json
+kubectl apply -f /tmp/internal-user-e2e-backup/broker-netpol.json
+kubectl apply -f /tmp/internal-user-e2e-backup/broker-deploy.json
+```
+
+`kubectl apply` 不会删除通过 6.2/6.4 节 strategic patch 加到 live 对象上的字段。
+请检查恢复后的 Deployment，若仍残留 mock 专用项则显式删除：
+
+```sh
+kubectl -n "$BROKER_NS" get deploy internal-credential-broker -o json \
+  | jq -r '.spec.template.spec.containers[0].env[].name,
+           (.spec.template.spec.volumes[] | .name)'
+```
+
+恢复后的 Broker 不应引用 `test-oidc-ca` 或
+`internal-credential-broker-client-ca`，不应设置
+`BROKER_INTERNAL_CLIENT_CA_FILE`，其 ConfigMap 也不应保留
+`internal-client-ca-file`。如果备份中没有这些字段，请用 JSON patch 删除；
+必要时直接删除并按备份重建 Deployment。
 
 ## 11. 完整 adapter 和 MailHog 路径
 
