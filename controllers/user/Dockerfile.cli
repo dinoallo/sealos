@@ -1,0 +1,11 @@
+FROM alpine:3.21
+RUN apk add --no-cache curl ca-certificates && \
+    adduser -D -u 65532 testuser
+COPY bin/internal-user-cli-amd64 /usr/local/bin/internal-user-cli
+COPY bin/internal-user-admin-amd64 /usr/local/bin/internal-user-admin
+RUN mkdir -p /home/testuser/.config/sealos/internal-user-cli && \
+    mkdir -p /home/testuser/.config/sealos/internal-user-admin && \
+    chown -R testuser:testuser /home/testuser
+USER testuser
+WORKDIR /home/testuser
+ENTRYPOINT ["/bin/sh", "-c", "echo 'CLI tools ready. Run: internal-user-cli --help'; tail -f /dev/null"]
