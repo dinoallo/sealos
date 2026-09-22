@@ -39,8 +39,10 @@ type adminFileConfig struct {
 	BrokerURL        string `yaml:"broker-url"`
 	BrokerCAFile     string `yaml:"broker-ca-file"`
 	BrokerServerName string `yaml:"broker-server-name"`
-	ClientCertFile   string `yaml:"client-cert-file"`
-	ClientKeyFile    string `yaml:"client-key-file"`
+	OIDCIssuer       string `yaml:"oidc-issuer"`
+	OIDCCAFile       string `yaml:"oidc-ca-file"`
+	ClientID         string `yaml:"client-id"`
+	NoBrowser        bool   `yaml:"no-browser"`
 	ApprovalID       string `yaml:"approval-id"`
 	ApprovalReason   string `yaml:"approval-reason"`
 	RequestedTTL     int64  `yaml:"requested-ttl-seconds"`
@@ -53,8 +55,10 @@ func (f adminFileConfig) apply(config *adminConfig) {
 	config.BrokerURL = f.BrokerURL
 	config.BrokerCAFile = f.BrokerCAFile
 	config.BrokerServerName = f.BrokerServerName
-	config.ClientCertFile = f.ClientCertFile
-	config.ClientKeyFile = f.ClientKeyFile
+	config.OIDCIssuer = f.OIDCIssuer
+	config.OIDCCAFile = f.OIDCCAFile
+	config.ClientID = f.ClientID
+	config.NoBrowser = f.NoBrowser
 	config.ApprovalID = f.ApprovalID
 	config.ApprovalReason = f.ApprovalReason
 	config.RequestedTTL = f.RequestedTTL

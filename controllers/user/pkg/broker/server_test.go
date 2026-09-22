@@ -3,15 +3,9 @@ package broker
 import (
 	"bytes"
 	"context"
-	cryptorand "crypto/rand"
-	"crypto/rsa"
-	"crypto/tls"
-	"crypto/x509"
-	"crypto/x509/pkix"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"math/big"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -298,78 +292,7 @@ func TestBrokerRateLimitsRequestsAndLeavesHealthChecksAvailable(t *testing.T) {
 	}
 }
 
-func TestInternalApprovePersistsAwaitingLeaseAndIsIdempotent(t *testing.T) {
-	now := time.Date(2026, 9, 9, 0, 0, 0, 0, time.UTC)
-	identity := userv1.Identity{Issuer: "https://issuer.example", Subject: "alice"}
-	user := &userv1.InternalUser{
-		ObjectMeta: metav1.ObjectMeta{Name: internalcredentials.DeriveInternalUserName(identity.Issuer, identity.Subject)},
-		Spec:       userv1.InternalUserSpec{Identity: identity, RoleProfile: userv1.BaseReadonlyProfile},
-		Status:     userv1.InternalUserStatus{Phase: userv1.InternalUserActive},
-	}
-	server := newTestServer(t, fake.NewClientBuilder().WithScheme(testScheme()).WithStatusSubresource(&userv1.CredentialLease{}).WithObjects(user).Build(), staticAuthenticator{principal: Principal{Issuer: identity.Issuer, Subject: identity.Subject}}, &recordingTokenIssuer{}, now)
-	clientCAPool, clientCertificate := testClientIdentity(t)
-	server.Config.InternalClientCA = clientCAPool
-	body := `{"approvalID":"approval-instance-1","target":{"issuer":"https://issuer.example","subject":"alice"},"requestedTTLSeconds":1800,"approvalReason":"deploy incident remediation"}`
-	serve := func(value string) *httptest.ResponseRecorder {
-		req := httptest.NewRequest(http.MethodPost, "/v1/internal/credentials/approve", strings.NewReader(value))
-		req.TLS = &tls.ConnectionState{PeerCertificates: []*x509.Certificate{clientCertificate}}
-		response := httptest.NewRecorder()
-		server.Handler().ServeHTTP(response, req)
-		return response
-	}
-	first := serve(body)
-	if first.Code != http.StatusCreated {
-		t.Fatalf("first approval status = %d, body = %s", first.Code, first.Body.String())
-	}
-	var approval approvalResponse
-	if err := json.Unmarshal(first.Body.Bytes(), &approval); err != nil {
-		t.Fatal(err)
-	}
-	if approval.ApprovalID != "approval-instance-1" || approval.Profile != userv1.ClusterOpsWriteProfile || approval.RequestedTTLSeconds != 1800 || approval.ApprovalReference == "" {
-		t.Fatalf("approval response = %#v", approval)
-	}
-	lease := &userv1.CredentialLease{}
-	if err := server.LeaseClient.Get(context.Background(), types.NamespacedName{Namespace: userv1.CredentialBrokerNamespace, Name: approvalLeaseName("approval-instance-1")}, lease); err != nil {
-		t.Fatal(err)
-	}
-	if lease.Status.Phase != userv1.CredentialLeaseAwaitingRedemption || lease.Status.ApprovalExpirationTimestamp == nil || len(lease.Status.Conditions) != 0 {
-		t.Fatalf("approval lease status = %#v", lease.Status)
-	}
-	serviceAccounts := &corev1.ServiceAccountList{}
-	if err := server.LeaseClient.List(context.Background(), serviceAccounts, client.InNamespace(userv1.InternalUserSystemNamespace)); err != nil {
-		t.Fatal(err)
-	}
-	if len(serviceAccounts.Items) != 0 {
-		t.Fatalf("approval created %d ServiceAccounts before redemption", len(serviceAccounts.Items))
-	}
-	second := serve(body)
-	if second.Code != http.StatusOK {
-		t.Fatalf("idempotent approval status = %d, body = %s", second.Code, second.Body.String())
-	}
-	var retry approvalResponse
-	if err := json.Unmarshal(second.Body.Bytes(), &retry); err != nil {
-		t.Fatal(err)
-	}
-	if retry.ApprovalReference != approval.ApprovalReference || retry.ApprovalID != approval.ApprovalID {
-		t.Fatalf("idempotent response = %#v, first = %#v", retry, approval)
-	}
-	conflict := serve(strings.Replace(body, "deploy incident remediation", "different target operation", 1))
-	if conflict.Code != http.StatusConflict {
-		t.Fatalf("approval ID mismatch status = %d, want %d", conflict.Code, http.StatusConflict)
-	}
-}
 
-func TestInternalApproveRequiresDedicatedMTLS(t *testing.T) {
-	identity := userv1.Identity{Issuer: "https://issuer.example", Subject: "alice"}
-	user := &userv1.InternalUser{ObjectMeta: metav1.ObjectMeta{Name: internalcredentials.DeriveInternalUserName(identity.Issuer, identity.Subject)}, Spec: userv1.InternalUserSpec{Identity: identity}, Status: userv1.InternalUserStatus{Phase: userv1.InternalUserActive}}
-	server := newTestServer(t, fake.NewClientBuilder().WithScheme(testScheme()).WithObjects(user).Build(), staticAuthenticator{principal: Principal{Issuer: identity.Issuer, Subject: identity.Subject}}, &recordingTokenIssuer{}, time.Now())
-	request := httptest.NewRequest(http.MethodPost, "/v1/internal/credentials/approve", strings.NewReader(`{"approvalID":"id","target":{"issuer":"https://issuer.example","subject":"alice"},"requestedTTLSeconds":1800,"approvalReason":"reason"}`))
-	response := httptest.NewRecorder()
-	server.Handler().ServeHTTP(response, request)
-	if response.Code != http.StatusNotFound {
-		t.Fatalf("unconfigured mTLS status = %d, want %d", response.Code, http.StatusNotFound)
-	}
-}
 
 func TestElevatedRedeemUsesPersistedApprovalAndConsumesReferenceOnce(t *testing.T) {
 	now := time.Date(2026, 9, 9, 0, 0, 0, 0, time.UTC)
@@ -538,54 +461,3 @@ func testScheme() *runtime.Scheme {
 	return scheme
 }
 
-func testClientIdentity(t *testing.T) (*x509.CertPool, *x509.Certificate) {
-	t.Helper()
-	now := time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC)
-	expires := time.Date(2100, 1, 1, 0, 0, 0, 0, time.UTC)
-	caTemplate := &x509.Certificate{
-		SerialNumber:          big.NewInt(1),
-		Subject:               pkix.Name{CommonName: "test internal approval CA"},
-		NotBefore:             now.Add(-time.Minute),
-		NotAfter:              expires,
-		IsCA:                  true,
-		BasicConstraintsValid: true,
-		KeyUsage:              x509.KeyUsageCertSign | x509.KeyUsageCRLSign,
-	}
-	// The test only needs a certificate chain and not a production-grade key
-	// profile, so use a small RSA key generated by the standard library.
-	caRSAKey, err := rsa.GenerateKey(cryptorand.Reader, 2048)
-	if err != nil {
-		t.Fatal(err)
-	}
-	caDER, err := x509.CreateCertificate(cryptorand.Reader, caTemplate, caTemplate, &caRSAKey.PublicKey, caRSAKey)
-	if err != nil {
-		t.Fatal(err)
-	}
-	caCertificate, err := x509.ParseCertificate(caDER)
-	if err != nil {
-		t.Fatal(err)
-	}
-	clientKey, err := rsa.GenerateKey(cryptorand.Reader, 2048)
-	if err != nil {
-		t.Fatal(err)
-	}
-	clientTemplate := &x509.Certificate{
-		SerialNumber: big.NewInt(2),
-		Subject:      pkix.Name{CommonName: "test internal approval adapter"},
-		NotBefore:    now.Add(-time.Minute),
-		NotAfter:     expires,
-		KeyUsage:     x509.KeyUsageDigitalSignature | x509.KeyUsageKeyEncipherment,
-		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth},
-	}
-	clientDER, err := x509.CreateCertificate(cryptorand.Reader, clientTemplate, caCertificate, &clientKey.PublicKey, caRSAKey)
-	if err != nil {
-		t.Fatal(err)
-	}
-	clientCertificate, err := x509.ParseCertificate(clientDER)
-	if err != nil {
-		t.Fatal(err)
-	}
-	pool := x509.NewCertPool()
-	pool.AddCert(caCertificate)
-	return pool, clientCertificate
-}

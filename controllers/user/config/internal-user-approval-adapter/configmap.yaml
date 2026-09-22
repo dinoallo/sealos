@@ -10,8 +10,9 @@ data:
   broker-url: https://internal-credential-broker.internal-credential-broker.svc
   broker-server-name: internal-credential-broker.internal-credential-broker.svc
   broker-ca-file: /etc/adapter/broker-ca/ca.crt
-  broker-client-cert-file: /etc/adapter/broker-client/tls.crt
-  broker-client-key-file: /etc/adapter/broker-client/tls.key
+  # broker-client-cert-file and broker-client-key-file have been removed.
+  # The broker approve endpoint now uses OIDC Bearer token authentication.
+  # Configure BROKER_BEARER_TOKEN or BROKER_BEARER_TOKEN_FILE env vars.
   smtp-host: replace-with-approved-smtp-relay.example
   smtp-port: "587"
   smtp-from: internal-credential-broker@example.internal

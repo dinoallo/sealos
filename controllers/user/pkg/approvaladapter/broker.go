@@ -31,8 +31,8 @@ import (
 	"github.com/labring/sealos/controllers/user/pkg/broker"
 )
 
-// BrokerHTTPClient submits an already-approved record over the Broker's
-// dedicated mTLS endpoint. It does not expose a generic Broker API client.
+// BrokerHTTPClient submits an already-approved record to the Broker's
+// dedicated approval endpoint. It does not expose a generic Broker API client.
 type BrokerHTTPClient struct {
 	Endpoint   string
 	HTTPClient *http.Client

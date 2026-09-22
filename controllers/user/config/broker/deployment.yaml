@@ -54,11 +54,6 @@ spec:
             configMapKeyRef:
               name: internal-credential-broker-config
               key: cluster-server
-        - name: BROKER_INTERNAL_CLIENT_CA_FILE
-          valueFrom:
-            configMapKeyRef:
-              name: internal-credential-broker-config
-              key: internal-client-ca-file
         - name: BROKER_REQUEST_RATE_LIMIT
           valueFrom:
             configMapKeyRef:
@@ -116,9 +111,6 @@ spec:
         - name: broker-tls
           mountPath: /etc/broker/tls
           readOnly: true
-        - name: internal-client-ca
-          mountPath: /etc/broker/internal-client-ca
-          readOnly: true
         - name: kube-api-token
           mountPath: /var/run/secrets/kubernetes.io/serviceaccount
           readOnly: true
@@ -126,10 +118,6 @@ spec:
       - name: broker-tls
         secret:
           secretName: internal-credential-broker-tls
-      - name: internal-client-ca
-        secret:
-          secretName: internal-credential-broker-client-ca
-          optional: true
       - name: kube-api-token
         projected:
           sources:

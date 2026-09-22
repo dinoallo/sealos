@@ -55,8 +55,8 @@ func TestParseAdminCLIArgsSupportsApprove(t *testing.T) {
 	config, err := parseAdminCLIArgs([]string{
 		"approve",
 		"--broker-url", "https://broker.example",
-		"--client-cert-file", "/pki/client.crt",
-		"--client-key-file", "/pki/client.key",
+		"--oidc-issuer", "https://oidc.example",
+		"--client-id", "admin-cli",
 		"--approval-id", "approval-1",
 		"--approval-reason", "incident remediation",
 		"--issuer", "https://issuer.example",
@@ -243,20 +243,25 @@ func TestRunCreatesInternalUser(t *testing.T) {
 	}
 }
 
-func TestRunRejectsAlreadyExistingInternalUser(t *testing.T) {
+func TestRunUpdatesExistingInternalUser(t *testing.T) {
 	issuer := "https://issuer.example.internal"
 	subject := "oidc-subject-1"
 	existing := newInternalUser(issuer, subject)
 	kubeClient := newTestAdminClient(t, existing)
 
+	var output bytes.Buffer
 	err := run(context.Background(), adminConfig{
 		Operation: operationCreate,
 		Issuer:    issuer,
 		Subject:   subject,
 		Client:    kubeClient,
+		Stdout:    &output,
 	})
-	if err == nil || !strings.Contains(err.Error(), "already exists") {
-		t.Fatalf("run() error = %v, want already exists", err)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(output.String(), "already exists") {
+		t.Fatalf("output = %q, want update message", output.String())
 	}
 }
 
@@ -287,8 +292,8 @@ func TestRunApproveCallsInternalBrokerEndpoint(t *testing.T) {
 		if request.Method != http.MethodPost || request.URL.Path != "/v1/internal/credentials/approve" {
 			t.Fatalf("request = %s %s", request.Method, request.URL.Path)
 		}
-		if request.Header.Get("Authorization") != "" {
-			t.Fatalf("approval request unexpectedly used bearer authorization")
+		if request.Header.Get("Authorization") != "Bearer test-access-token" {
+			t.Fatalf("approval request missing bearer token, got Authorization: %q", request.Header.Get("Authorization"))
 		}
 		body, err := io.ReadAll(request.Body)
 		if err != nil {
@@ -301,19 +306,20 @@ func TestRunApproveCallsInternalBrokerEndpoint(t *testing.T) {
 		}
 		return &http.Response{StatusCode: http.StatusCreated, Body: io.NopCloser(strings.NewReader(`{"approvalID":"approval-1","approvalReference":"r1.approval-00000000000000000000000000000000.AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA","profile":"cluster-ops-write.v1","requestedTTLSeconds":1800,"approvalExpiresAt":"2026-09-10T00:00:00Z"}`)), Request: request}, nil
 	})
-	err := run(context.Background(), adminConfig{
+	config := adminConfig{
 		Operation:      operationApprove,
 		BrokerURL:      "https://broker.example",
+		BrokerCAFile:   "",
 		Issuer:         "https://issuer.example",
 		Subject:        "alice",
-		ClientCertFile: "/pki/client.crt",
-		ClientKeyFile:  "/pki/client.key",
 		ApprovalID:     "approval-1",
 		ApprovalReason: "incident remediation",
 		RequestedTTL:   1800,
 		HTTPClient:     &http.Client{Transport: transport},
 		Stdout:         &output,
-	})
+	}
+	// Test submitAdminApproval directly (bypasses OIDC login)
+	err := submitAdminApproval(context.Background(), config, "test-access-token")
 	if err != nil {
 		t.Fatal(err)
 	}

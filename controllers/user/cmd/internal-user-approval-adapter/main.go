@@ -37,6 +37,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"strings"
 	"os/signal"
 	"syscall"
 	"time"
@@ -49,11 +50,11 @@ type config struct {
 	TLSCertFile   string
 	TLSKeyFile    string
 
-	BrokerURL        string
-	BrokerCAFile     string
-	BrokerServerName string
-	ClientCertFile   string
-	ClientKeyFile    string
+	BrokerURL         string
+	BrokerCAFile      string
+	BrokerServerName  string
+	BearerToken       string
+	BearerTokenFile   string
 }
 
 // dependencies are deliberately supplied by the concrete adapter
@@ -70,8 +71,8 @@ func main() {
 		BrokerURL:        os.Getenv("BROKER_URL"),
 		BrokerCAFile:     os.Getenv("BROKER_CA_FILE"),
 		BrokerServerName: os.Getenv("BROKER_SERVER_NAME"),
-		ClientCertFile:   os.Getenv("BROKER_CLIENT_CERT_FILE"),
-		ClientKeyFile:    os.Getenv("BROKER_CLIENT_KEY_FILE"),
+		BearerToken:      os.Getenv("BROKER_BEARER_TOKEN"),
+		BearerTokenFile:  os.Getenv("BROKER_BEARER_TOKEN_FILE"),
 	}
 	flags := flag.NewFlagSet("internal-user-approval-adapter", flag.ExitOnError)
 	flags.StringVar(&config.ListenAddress, "listen-address", config.ListenAddress, "HTTPS listen address.")
@@ -80,8 +81,8 @@ func main() {
 	flags.StringVar(&config.BrokerURL, "broker-url", config.BrokerURL, "HTTPS URL of the internal credential Broker.")
 	flags.StringVar(&config.BrokerCAFile, "broker-ca-file", config.BrokerCAFile, "CA file used to verify the Broker certificate.")
 	flags.StringVar(&config.BrokerServerName, "broker-server-name", config.BrokerServerName, "TLS server name used for the Broker connection.")
-	flags.StringVar(&config.ClientCertFile, "client-cert-file", config.ClientCertFile, "mTLS client certificate for approval submission.")
-	flags.StringVar(&config.ClientKeyFile, "client-key-file", config.ClientKeyFile, "mTLS client private key for approval submission.")
+	flags.StringVar(&config.BearerToken, "bearer-token", config.BearerToken, "OIDC Bearer token for broker approval authentication.")
+	flags.StringVar(&config.BearerTokenFile, "bearer-token-file", config.BearerTokenFile, "Path to a file containing the OIDC Bearer token.")
 	_ = flags.Parse(os.Args[1:])
 	if err := config.validate(); err != nil {
 		fatal(err)
@@ -98,18 +99,19 @@ func (c config) validate() error {
 	if err := validateHTTPSURL(c.BrokerURL); err != nil {
 		return fmt.Errorf("invalid Broker URL: %w", err)
 	}
-	if c.BrokerCAFile == "" || c.ClientCertFile == "" || c.ClientKeyFile == "" {
-		return fmt.Errorf("Broker CA, client certificate, and client key are required")
+	if c.BrokerCAFile == "" {
+		return fmt.Errorf("Broker CA file is required")
 	}
 	return nil
 }
 
 func run(ctx context.Context, config config, deps dependencies) error {
-	// Create the Broker mTLS submitter.
-	brokerHTTPClient, err := newHTTPClient(config.BrokerCAFile, config.BrokerServerName, config.ClientCertFile, config.ClientKeyFile)
+	// Create the Broker HTTP client with Bearer token authentication.
+	brokerHTTPClient, err := newHTTPClient(config.BrokerCAFile, config.BrokerServerName)
 	if err != nil {
 		return fmt.Errorf("create Broker HTTP client: %w", err)
 	}
+	brokerHTTPClient = withBearerToken(brokerHTTPClient, config.BearerToken, config.BearerTokenFile)
 	approver, err := approvaladapter.NewBrokerHTTPClient(config.BrokerURL, brokerHTTPClient)
 	if err != nil {
 		return err
@@ -176,7 +178,7 @@ func processInstances(ctx context.Context, pipeline *approvaladapter.Pipeline, i
 	}
 }
 
-func newHTTPClient(caFile, serverName, certFile, keyFile string) (*http.Client, error) {
+func newHTTPClient(caFile, serverName string) (*http.Client, error) {
 	transport, ok := http.DefaultTransport.(*http.Transport)
 	if !ok {
 		transport = &http.Transport{}
@@ -197,16 +199,6 @@ func newHTTPClient(caFile, serverName, certFile, keyFile string) (*http.Client, 
 		}
 		tlsConfig.RootCAs = pool
 	}
-	if certFile != "" || keyFile != "" {
-		if certFile == "" || keyFile == "" {
-			return nil, fmt.Errorf("client certificate and key must be supplied together")
-		}
-		cert, err := tls.LoadX509KeyPair(certFile, keyFile)
-		if err != nil {
-			return nil, fmt.Errorf("load client certificate: %w", err)
-		}
-		tlsConfig.Certificates = []tls.Certificate{cert}
-	}
 	transport.TLSClientConfig = tlsConfig
 	return &http.Client{Transport: transport, Timeout: 30 * time.Second}, nil
 }
@@ -224,6 +216,37 @@ func envOr(name, fallback string) string {
 		return value
 	}
 	return fallback
+}
+
+func withBearerToken(client *http.Client, token, tokenFile string) *http.Client {
+	if token == "" && tokenFile != "" {
+		data, err := os.ReadFile(tokenFile)
+		if err == nil {
+			token = strings.TrimSpace(string(data))
+		}
+	}
+	if token == "" {
+		return client
+	}
+	transport, ok := client.Transport.(*http.Transport)
+	if !ok {
+		transport = http.DefaultTransport.(*http.Transport).Clone()
+	}
+	wrapped := &bearerTransport{base: transport, token: token}
+	clone := *client
+	clone.Transport = wrapped
+	return &clone
+}
+
+type bearerTransport struct {
+	base  http.RoundTripper
+	token string
+}
+
+func (t *bearerTransport) RoundTrip(request *http.Request) (*http.Response, error) {
+	request = request.Clone(request.Context())
+	request.Header.Set("Authorization", "Bearer "+t.token)
+	return t.base.RoundTrip(request)
 }
 
 func fatal(err error) {

@@ -19,7 +19,6 @@ package broker
 import (
 	"bytes"
 	"context"
-	"crypto/x509"
 	"encoding/json"
 	"errors"
 	"io"
@@ -211,7 +210,12 @@ func (s *Server) handleInternalApprove(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
 		return
 	}
-	if !s.authenticateInternalHTTP(w, r) {
+	principal, ok := s.authenticateHTTP(w, r)
+	if !ok {
+		return
+	}
+	if !isAdmin(principal, s.Config.AdminGroup) {
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": "admin group is required"})
 		return
 	}
 	var request internalApprovalRequest
@@ -313,26 +317,6 @@ func (s *Server) handleInternalApprove(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-func (s *Server) authenticateInternalHTTP(w http.ResponseWriter, r *http.Request) bool {
-	if s.Config.InternalClientCA == nil {
-		writeJSON(w, http.StatusNotFound, map[string]string{"error": "internal approval endpoint is unavailable"})
-		return false
-	}
-	if r.TLS == nil || len(r.TLS.PeerCertificates) == 0 {
-		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "mTLS client authentication is required"})
-		return false
-	}
-	leaf := r.TLS.PeerCertificates[0]
-	intermediates := x509.NewCertPool()
-	for _, certificate := range r.TLS.PeerCertificates[1:] {
-		intermediates.AddCert(certificate)
-	}
-	if _, err := leaf.Verify(x509.VerifyOptions{Roots: s.Config.InternalClientCA, Intermediates: intermediates, KeyUsages: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}, CurrentTime: s.now()}); err != nil {
-		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "mTLS client certificate is invalid"})
-		return false
-	}
-	return true
-}
 
 func approvalResponseForLease(lease *userv1.CredentialLease) (approvalResponse, error) {
 	if lease == nil || lease.Spec.Profile != userv1.ClusterOpsWriteProfile || lease.Spec.ApprovalID == "" || validateApprovalReference(lease.Spec.ApprovalReference) != nil || lease.Status.ApprovalExpirationTimestamp == nil {

@@ -41,7 +41,6 @@ import (
 
 func main() {
 	var address, oidcIssuer, oidcAudience, oidcJWKSURL, adminGroup, kubernetesAudience, clusterServer string
-	var internalClientCAFile string
 	var tlsCertFile, tlsKeyFile, oidcCAFile, oidcServerName string
 	var requestRateLimit float64
 	var requestRateBurst int
@@ -54,7 +53,6 @@ func main() {
 	flag.StringVar(&adminGroup, "admin-group", envOr("BROKER_ADMIN_GROUP", "sealos.internal.admin"), "The OIDC group allowed to use the admin endpoint.")
 	flag.StringVar(&kubernetesAudience, "kubernetes-audience", os.Getenv("BROKER_KUBERNETES_AUDIENCE"), "The server-fixed audience for issued Kubernetes tokens.")
 	flag.StringVar(&clusterServer, "cluster-server", os.Getenv("BROKER_CLUSTER_SERVER"), "The Kubernetes API server URL embedded in returned kubeconfigs.")
-	flag.StringVar(&internalClientCAFile, "internal-client-ca-file", os.Getenv("BROKER_INTERNAL_CLIENT_CA_FILE"), "Optional CA file for mTLS clients submitting approved records.")
 	flag.StringVar(&tlsCertFile, "tls-cert-file", os.Getenv("BROKER_TLS_CERT_FILE"), "TLS certificate file.")
 	flag.StringVar(&tlsKeyFile, "tls-key-file", os.Getenv("BROKER_TLS_KEY_FILE"), "TLS private key file.")
 	flag.Float64Var(&requestRateLimit, "request-rate-limit", envFloatOr("BROKER_REQUEST_RATE_LIMIT", 10), "Maximum Broker requests per second.")
@@ -80,18 +78,6 @@ func main() {
 	if err != nil {
 		fatal(err.Error())
 	}
-	var internalClientCA *x509.CertPool
-	if internalClientCAFile != "" {
-		data, err := os.ReadFile(internalClientCAFile)
-		if err != nil {
-			fatal(fmt.Sprintf("read internal client CA file: %v", err))
-		}
-		internalClientCA = x509.NewCertPool()
-		if !internalClientCA.AppendCertsFromPEM(data) {
-			fatal("internal client CA file contains no certificates")
-		}
-	}
-
 	kubeConfig, err := rest.InClusterConfig()
 	if err != nil {
 		fatal(err.Error())
@@ -126,7 +112,6 @@ func main() {
 			AllowedClientCIDRs:    allowedClientCIDRs,
 			TrustedClientIPHeader: envOr("BROKER_TRUSTED_CLIENT_IP_HEADER", "X-Trusted-Client-IP"),
 		},
-		InternalClientCA: internalClientCA,
 		RequestRateLimit: rate.Limit(requestRateLimit),
 		RequestRateBurst: requestRateBurst,
 	})
@@ -134,7 +119,7 @@ func main() {
 		fatal(err.Error())
 	}
 	server.Audit = &broker.LogAuditSink{Writer: os.Stderr}
-	httpServer := &http.Server{Addr: address, Handler: server.Handler(), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 10 * time.Second, WriteTimeout: 30 * time.Second, IdleTimeout: 60 * time.Second, TLSConfig: &tls.Config{MinVersion: tls.VersionTLS12, ClientAuth: tls.RequestClientCert}}
+	httpServer := &http.Server{Addr: address, Handler: server.Handler(), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 10 * time.Second, WriteTimeout: 30 * time.Second, IdleTimeout: 60 * time.Second, TLSConfig: &tls.Config{MinVersion: tls.VersionTLS12}}
 	go func() {
 		if err := httpServer.ListenAndServeTLS(tlsCertFile, tlsKeyFile); err != nil && err != http.ErrServerClosed {
 			fatal(err.Error())

@@ -49,16 +49,6 @@ spec:
             configMapKeyRef:
               name: internal-credential-approval-adapter-config
               key: broker-ca-file
-        - name: BROKER_CLIENT_CERT_FILE
-          valueFrom:
-            configMapKeyRef:
-              name: internal-credential-approval-adapter-config
-              key: broker-client-cert-file
-        - name: BROKER_CLIENT_KEY_FILE
-          valueFrom:
-            configMapKeyRef:
-              name: internal-credential-approval-adapter-config
-              key: broker-client-key-file
         - name: SMTP_HOST
           valueFrom:
             configMapKeyRef:
@@ -123,9 +113,6 @@ spec:
         - name: adapter-tls
           mountPath: /etc/adapter/tls
           readOnly: true
-        - name: broker-client
-          mountPath: /etc/adapter/broker-client
-          readOnly: true
         - name: broker-ca
           mountPath: /etc/adapter/broker-ca
           readOnly: true
@@ -133,9 +120,6 @@ spec:
       - name: adapter-tls
         secret:
           secretName: internal-credential-approval-adapter-tls
-      - name: broker-client
-        secret:
-          secretName: internal-credential-approval-adapter-broker-client
       - name: broker-ca
         secret:
           secretName: internal-credential-approval-adapter-broker-ca

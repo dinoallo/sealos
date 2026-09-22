@@ -11,10 +11,8 @@ data:
   oidc-jwks-url: ""
   kubernetes-audience: https://kubernetes.default.svc.cluster.local
   cluster-server: https://replace-with-public-kubernetes-api.example
-  # Set this to /etc/broker/internal-client-ca/ca.crt and provision
-  # internal-credential-broker-client-ca to enable the internal approve
-  # endpoint. Keep it empty to leave that endpoint disabled.
-  internal-client-ca-file: ""
+  # internal-client-ca-file has been removed. The internal approve endpoint
+  # now uses OIDC Bearer token authentication with admin group check.
   request-rate-limit: "10"
   request-rate-burst: "20"
   trusted-proxy-cidrs: 10.0.0.0/8

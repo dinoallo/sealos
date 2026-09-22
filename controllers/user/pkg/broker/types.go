@@ -18,7 +18,6 @@ package broker
 
 import (
 	"context"
-	"crypto/x509"
 	"errors"
 	"fmt"
 	"math"
@@ -104,9 +103,6 @@ type Config struct {
 	ClusterCAData      []byte
 	ClusterName        string
 	SourceIP           SourceIPPolicy
-	// InternalClientCA is a dedicated CA for the mTLS clients that submit an
-	// already-approved external record. A nil CA disables that endpoint.
-	InternalClientCA    *x509.CertPool
 	PrepareTimeout      time.Duration
 	ApprovalWaitTimeout time.Duration
 	PollInterval        time.Duration
