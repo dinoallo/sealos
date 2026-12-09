@@ -201,6 +201,16 @@ sources:
 every package to resolve to source. `hybrid` mode builds packages with available source and uses their remote image
 for packages without source metadata. Core images whose build sources are not published remain remote-only.
 
+### Agent Skill
+
+The [`sealos-distribution-install`](skills/sealos-distribution-install/) skill teaches coding agents to run, rerun,
+verify, and troubleshoot this command. It is included in the `sealos` release archives under `skills/`, or install it
+directly:
+
+```shell
+npx skills add https://github.com/labring/sealos/tree/main/lifecycle/skills/sealos-distribution-install
+```
+
 ## Customizing the Cluster
 
 For cluster images not available in the Sealos ecosystem, users can easily build and customize their own cluster images.
