@@ -63,6 +63,10 @@ $ sealos run labring/redis-operator:3.1.4
 
 ## Installing Sealos Cloud from a Distribution
 
+> **Current status:** the CLI in this branch resolves inline distribution
+> manifests through `--config`. The repo-based commands below describe the
+> planned UX; see [the distribution CLI TODO](docs/TODO.md).
+
 Versioned Sealos Cloud installations are tracked by distribution manifests in the external Sealos package repository.
 The CLI caches that Git repository locally and updates it at most once per day:
 

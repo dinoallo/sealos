@@ -25,14 +25,14 @@ var ErrNotFound = errors.New("distribution manifest not found")
 // Manifest is a distribution manifest that selects packages from a package
 // repository and optionally pins them to remote container images.
 type Manifest struct {
-	Name        string                `json:"name" yaml:"name"`
-	Version     string                `json:"version" yaml:"version"`
-	Description string                `json:"description,omitempty" yaml:"description,omitempty"`
+	Name        string `json:"name" yaml:"name"`
+	Version     string `json:"version" yaml:"version"`
+	Description string `json:"description,omitempty" yaml:"description,omitempty"`
 	// PackageRepo is a Git URL or local filesystem path to a package
-	// repository. It is optional: when omitted, source/hybrid resolution
-	// modes fail and only remote resolution is available. When set, the
-	// repository is used to look up package metadata (dependsOn) and
-	// build context (Kubefile) for source-mode builds.
+	// repository. It is optional for remote resolution when every package
+	// entry carries inline dependsOn metadata. When set, the repository is
+	// used to validate inline metadata and to look up build contexts for
+	// source-mode builds.
 	PackageRepo string                `json:"packageRepo,omitempty" yaml:"packageRepo,omitempty"`
 	Packages    []DistributionPackage `json:"packages" yaml:"packages"`
 }
@@ -91,6 +91,11 @@ func (m Manifest) Validate() error {
 			return fmt.Errorf("duplicate distribution package %q", dp.Ref)
 		}
 		seen[dp.Ref] = struct{}{}
+		if dp.DependsOn != nil {
+			if err := (Package{Name: name, Version: version, DependsOn: dp.DependsOn}).Validate(); err != nil {
+				return fmt.Errorf("distribution package %s: %w", dp.Ref, err)
+			}
+		}
 		// Validate remote image if present
 		if dp.Remote != nil {
 			if err := validateRemote(*dp.Remote); err != nil {

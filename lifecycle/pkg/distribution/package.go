@@ -95,10 +95,13 @@ func (p Package) Ref() string {
 // DistributionPackage is a package reference inside a distribution manifest.
 // The Ref field uses "name@version" format. The optional Remote field pins
 // the package to a specific container image; when omitted the package is
-// resolved from source.
+// resolved from source. DependsOn is optional inline dependency metadata.
+// When present it makes remote resolution self-contained; when the package
+// repository is also available, the inline metadata must match it.
 type DistributionPackage struct {
-	Ref    string  `json:"ref" yaml:"ref"`
-	Remote *Remote `json:"remote,omitempty" yaml:"remote,omitempty"`
+	Ref       string              `json:"ref" yaml:"ref"`
+	Remote    *Remote             `json:"remote,omitempty" yaml:"remote,omitempty"`
+	DependsOn []PackageDependency `json:"dependsOn,omitempty" yaml:"dependsOn,omitempty"`
 }
 
 func (dp DistributionPackage) Name() string {
@@ -134,7 +137,7 @@ type ResolveOptions struct {
 	SourceRoot string
 	// BuildCacheDir stores cached build artifacts (container images) by source hash.
 	BuildCacheDir string
-	WorkDir     string
+	WorkDir       string
 }
 
 type BuildCommand struct {
@@ -188,8 +191,8 @@ func ResolvePackages(manifest *Manifest, options ResolveOptions) ([]ResolvedPack
 	}
 
 	// Resolve all DistributionPackage refs into full Package metadata.
-	// This also loads dependsOn from the packageRepo for dependency resolution.
-	packages, err := resolveDistributionPackages(manifest, options.Mode)
+	// Dependency metadata comes from inline dependsOn or the packageRepo.
+	packages, err := resolveDistributionPackages(manifest)
 	if err != nil {
 		return nil, err
 	}
@@ -264,9 +267,10 @@ func ResolvePackages(manifest *Manifest, options ResolveOptions) ([]ResolvedPack
 }
 
 // resolveDistributionPackages converts DistributionPackage refs to full Package
-// metadata by loading them from the packageRepo. The dependsOn field is loaded
-// from the package YAML so that dependency resolution works.
-func resolveDistributionPackages(manifest *Manifest, mode ResolveMode) ([]Package, error) {
+// metadata. Dependency metadata comes from the inline dependsOn field when
+// present; otherwise it is loaded from the packageRepo. When both are
+// available, the inline metadata must match the repository metadata.
+func resolveDistributionPackages(manifest *Manifest) ([]Package, error) {
 	packages := make([]Package, 0, len(manifest.Packages))
 	for _, dp := range manifest.Packages {
 		name, version, err := ParseRef(dp.Ref)
@@ -274,25 +278,51 @@ func resolveDistributionPackages(manifest *Manifest, mode ResolveMode) ([]Packag
 			return nil, fmt.Errorf("invalid package ref %q: %w", dp.Ref, err)
 		}
 		pkg := Package{
-			Name:    name,
-			Version: version,
+			Name:      name,
+			Version:   version,
+			DependsOn: dp.DependsOn,
 		}
 
-		// Load package metadata (dependsOn) from the packageRepo if available
 		if manifest.PackageRepo != "" {
 			loaded, err := loadPackageFromRepo(manifest.PackageRepo, name, version)
-			if err == nil {
-				pkg.DependsOn = loaded.DependsOn
+			switch {
+			case err == nil:
+				if dp.DependsOn != nil && !dependenciesEqual(dp.DependsOn, loaded.DependsOn) {
+					return nil, fmt.Errorf("package %s: inline dependsOn does not match package repository metadata", dp.Ref)
+				}
+				if dp.DependsOn == nil {
+					pkg.DependsOn = loaded.DependsOn
+				}
 				pkg.Description = loaded.Description
-			} else if mode != ResolveRemote {
-				// In remote mode, dependsOn is optional (deps resolved by the server)
-				// In source/hybrid mode, we need the metadata
-				return nil, fmt.Errorf("load package %s metadata: %w", dp.Ref, err)
+			case dp.DependsOn == nil:
+				// Without inline dependency metadata the repository is the only
+				// source of ordering information. Failing here prevents a remote
+				// packageRepo URL from silently resolving packages with no
+				// dependencies and installing them out of order.
+				return nil, fmt.Errorf("load package %s metadata: %w; add dependsOn to the distribution package entry or use a local packageRepo checkout", dp.Ref, err)
 			}
 		}
 		packages = append(packages, pkg)
 	}
 	return packages, nil
+}
+
+// dependenciesEqual compares dependency sets by slot and version constraint.
+func dependenciesEqual(left, right []PackageDependency) bool {
+	if len(left) != len(right) {
+		return false
+	}
+	bySlot := make(map[string]string, len(left))
+	for _, dependency := range left {
+		bySlot[strings.TrimSpace(dependency.Slot)] = strings.TrimSpace(dependency.Version)
+	}
+	for _, dependency := range right {
+		version, ok := bySlot[strings.TrimSpace(dependency.Slot)]
+		if !ok || version != strings.TrimSpace(dependency.Version) {
+			return false
+		}
+	}
+	return true
 }
 
 func findDistributionPackage(dps []DistributionPackage, ref string) *DistributionPackage {

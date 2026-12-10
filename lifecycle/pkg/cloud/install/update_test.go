@@ -121,7 +121,7 @@ func TestRecordInstalledState(t *testing.T) {
 		Name:    "cloud",
 		Version: "v1.0.0",
 		Packages: []distribution.DistributionPackage{
-				{Ref: "demo@v1.0.0", Remote: &distribution.Remote{Image: "ghcr.io/example/demo:v1.0.0"}},		},
+			{Ref: "demo@v1.0.0", Remote: &distribution.Remote{Image: "ghcr.io/example/demo:v1.0.0"}}},
 	}
 	require.NoError(t, installer.recordInstalledState(context.Background(), manifest))
 	store, err := distribution.NewStateStore(cfg.StateDir, cfg.ClusterName)
@@ -137,16 +137,28 @@ func TestInstalledPackagesPersistsResolvedDependencyRefs(t *testing.T) {
 	manifest := &distribution.Manifest{
 		Name:    "cloud",
 		Version: "v1.0.0",
-		PackageRepo: "testdata/fake-repo",
 		Packages: []distribution.DistributionPackage{
-			{Ref: "demo@v1.0.0", Remote: &distribution.Remote{Image: "ghcr.io/example/demo:v1.0.0"}},
+			{
+				Ref:       "containerd@v1.0.0",
+				Remote:    &distribution.Remote{Image: "ghcr.io/example/containerd:v1.0.0"},
+				DependsOn: []distribution.PackageDependency{},
+			},
+			{
+				Ref:    "demo@v1.0.0",
+				Remote: &distribution.Remote{Image: "ghcr.io/example/demo:v1.0.0"},
+				DependsOn: []distribution.PackageDependency{
+					{Slot: "containerd", Version: ">=v1 <v2"},
+				},
+			},
 		},
 	}
 
 	installed, err := InstalledPackages(manifest, distribution.ResolveRemote, "")
 	require.NoError(t, err)
-	require.Len(t, installed, 1)
-	require.Equal(t, "demo@v1.0.0", installed[0].Ref())
+	require.Len(t, installed, 2)
+	require.Equal(t, "containerd@v1.0.0", installed[0].Ref())
+	require.Equal(t, "demo@v1.0.0", installed[1].Ref())
+	require.Equal(t, []string{"containerd@v1.0.0"}, installed[1].DependsOn)
 }
 
 func TestResolveInstalledPackagesSelectsOneCiliumCandidate(t *testing.T) {
@@ -154,7 +166,7 @@ func TestResolveInstalledPackagesSelectsOneCiliumCandidate(t *testing.T) {
 		Name:    "cloud-pro",
 		Version: "v1",
 		Packages: []distribution.DistributionPackage{
-				{Ref: "cilium@v1", Remote: &distribution.Remote{Image: "ghcr.io/example/cilium:v1"}},				{Ref: "cilium@v2", Remote: &distribution.Remote{Image: "ghcr.io/example/cilium:v2"}},				{Ref: "kubernetes@v1", Remote: &distribution.Remote{Image: "ghcr.io/example/kubernetes:v1"}},		},
+			{Ref: "cilium@v1", Remote: &distribution.Remote{Image: "ghcr.io/example/cilium:v1"}}, {Ref: "cilium@v2", Remote: &distribution.Remote{Image: "ghcr.io/example/cilium:v2"}}, {Ref: "kubernetes@v1", Remote: &distribution.Remote{Image: "ghcr.io/example/kubernetes:v1"}}},
 	}
 	resolved, err := ResolveInstalledPackages(manifest, distribution.ResolveOptions{Mode: distribution.ResolveRemote}, "v2")
 	require.NoError(t, err)
