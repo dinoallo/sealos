@@ -1,6 +1,6 @@
 # Repo-based distribution workflow
 
-当 `sealos distribution --help` 包含 `list`、`show`、`validate`，或 install 支持 `--repo`、`--repo-ref`、`--repo-cache`、`--refresh`、`--offline`、`--source-cache` 时，使用本工作流。这也是 `lifecycle/README.md` 当前描述的稳定 CLI 形态。
+当 `sealos distribution --help` 包含 `list`、`show`、`validate`，或 install 支持 `--repo`、`--repo-ref`、`--repo-cache`、`--refresh`、`--offline` 时，使用本工作流。这也是 `lifecycle/README.md` 当前描述的稳定 CLI 形态。
 
 ## 命令
 
@@ -20,7 +20,10 @@ sealos distribution install cloud-pro@v5.1.2-rc6 \
 - `--refresh` 强制刷新仓库；`--offline` 只使用本地缓存，不访问网络。
 - `--repo`、`--repo-ref`、`--repo-cache` 覆盖仓库地址、分支和缓存目录。
 - `distribution show` 和 `distribution validate` 用于安装前确认 manifest 可解析。
-- `distribution install` 的位置参数或 `--distribution` 指定 `name@version`。
+- `distribution install` 的位置参数或 `--distribution` 指定 `name@version`；`--validate` 只校验配置和 manifest，`--dry-run` 打印解析顺序和命令。
+- `cloudDomain` 只对 `cloud` distribution 必填；platform distribution 可以省略。
+- `distribution export <ref> --output bundle.tar` 导出离线包，`distribution install --bundle bundle.tar` 从包安装；`--prefetch` 会把镜像一并保存。
+- `distribution preflight <ref>` 检查配置、manifest 解析、SSH、磁盘、端口、containerd 和 registry。
 
 ## 配置文件
 
@@ -47,7 +50,7 @@ ciliumVersion: v1.16.9
 ## Package mode
 
 - `remote`（默认）：每个 package 使用 manifest 中的远程镜像。需要仓库提供可用的远程镜像。
-- `source`：从 package 仓库的源码构建。需要 `--source-root` 或仓库中的 source 元数据，以及 `--source-cache`。
+- `source`：从 package 仓库的源码构建。需要 `--source-root` 或仓库中的 source 元数据，以及 `--build-cache`。
 - `hybrid`：优先使用远程镜像，缺少远程镜像时回退到源码构建。
 - `--proxy` 会把 `ghcr.io` 镜像改写为代理地址。
 - 当 distribution 中有多个 Cilium 版本时，默认选择 manifest 中的第一个 Cilium package；用 `--cilium-version` 覆盖。

@@ -136,17 +136,17 @@ global_http_external_url() {
 
 // Config contains the inputs required by the Sealos Cloud installer.
 type Config struct {
-	Distribution     string
+	Distribution         string
 	DistributionManifest *distribution.Manifest
-	PackageMode      distribution.ResolveMode
-	SourceRoot       string
-	BuildCache       string
-	StateDir         string
-	ClusterName      string
-	TargetID         string
-	RepositoryCommit string
-	Masters          string
-	Nodes            string
+	PackageMode          distribution.ResolveMode
+	SourceRoot           string
+	BuildCache           string
+	StateDir             string
+	ClusterName          string
+	TargetID             string
+	RepositoryCommit     string
+	Masters              string
+	Nodes                string
 
 	User         string
 	SSHPassword  string
@@ -202,39 +202,39 @@ func (d *configDuration) UnmarshalJSON(data []byte) error {
 // distribution installer. Pointer fields distinguish omitted values from
 // explicit false, zero, and empty values.
 type ConfigFile struct {
-	Distribution         *string         `json:"distribution,omitempty" yaml:"distribution,omitempty"`
+	Distribution             *string          `json:"distribution,omitempty" yaml:"distribution,omitempty"`
 	DistributionManifestData *json.RawMessage `json:"distributionManifest,omitempty" yaml:"distributionManifest,omitempty"`
-	PackageMode          *string         `json:"packageMode,omitempty" yaml:"packageMode,omitempty"`
-	SourceRoot           *string         `json:"sourceRoot,omitempty" yaml:"sourceRoot,omitempty"`
-	BuildCache           *string         `json:"buildCache,omitempty" yaml:"buildCache,omitempty"`
-	StateDir             *string         `json:"stateDir,omitempty" yaml:"stateDir,omitempty"`
-	ClusterName          *string         `json:"cluster,omitempty" yaml:"cluster,omitempty"`
-	TargetID             *string         `json:"targetID,omitempty" yaml:"targetID,omitempty"`
-	Masters              *string         `json:"masters,omitempty" yaml:"masters,omitempty"`
-	Nodes                *string         `json:"nodes,omitempty" yaml:"nodes,omitempty"`
-	User                 *string         `json:"user,omitempty" yaml:"user,omitempty"`
-	SSHPassword          *string         `json:"sshPassword,omitempty" yaml:"sshPassword,omitempty"`
-	SSHKey               *string         `json:"sshKey,omitempty" yaml:"sshKey,omitempty"`
-	SSHKeyPasswd         *string         `json:"sshKeyPassphrase,omitempty" yaml:"sshKeyPassphrase,omitempty"`
-	SSHPort              *uint16         `json:"sshPort,omitempty" yaml:"sshPort,omitempty"`
-	RegistryPass         *string         `json:"registryPassword,omitempty" yaml:"registryPassword,omitempty"`
-	CloudDomain          *string         `json:"cloudDomain,omitempty" yaml:"cloudDomain,omitempty"`
-	CloudPort            *uint16         `json:"cloudPort,omitempty" yaml:"cloudPort,omitempty"`
-	MaxPods              *int            `json:"maxPods,omitempty" yaml:"maxPods,omitempty"`
-	OpenEBSStorage       *string         `json:"openebsStorage,omitempty" yaml:"openebsStorage,omitempty"`
-	ContainerdStorage    *string         `json:"containerdStorage,omitempty" yaml:"containerdStorage,omitempty"`
-	PodCIDR              *string         `json:"podCIDR,omitempty" yaml:"podCIDR,omitempty"`
-	ServiceCIDR          *string         `json:"serviceCIDR,omitempty" yaml:"serviceCIDR,omitempty"`
-	ServiceNodePortRange *string         `json:"serviceNodePortRange,omitempty" yaml:"serviceNodePortRange,omitempty"`
-	CiliumVersion        *string         `json:"ciliumVersion,omitempty" yaml:"ciliumVersion,omitempty"`
-	CiliumMaskSize       *string         `json:"ciliumMaskSize,omitempty" yaml:"ciliumMaskSize,omitempty"`
-	CertPath             *string         `json:"certPath,omitempty" yaml:"certPath,omitempty"`
-	KeyPath              *string         `json:"keyPath,omitempty" yaml:"keyPath,omitempty"`
-	EnableACME           *bool           `json:"enableACME,omitempty" yaml:"enableACME,omitempty"`
-	Proxy                *bool           `json:"proxy,omitempty" yaml:"proxy,omitempty"`
-	DryRun               *bool           `json:"dryRun,omitempty" yaml:"dryRun,omitempty"`
-	ConfigDir            *string         `json:"configDir,omitempty" yaml:"configDir,omitempty"`
-	WaitTimeout          *configDuration `json:"waitTimeout,omitempty" yaml:"waitTimeout,omitempty"`
+	PackageMode              *string          `json:"packageMode,omitempty" yaml:"packageMode,omitempty"`
+	SourceRoot               *string          `json:"sourceRoot,omitempty" yaml:"sourceRoot,omitempty"`
+	BuildCache               *string          `json:"buildCache,omitempty" yaml:"buildCache,omitempty"`
+	StateDir                 *string          `json:"stateDir,omitempty" yaml:"stateDir,omitempty"`
+	ClusterName              *string          `json:"cluster,omitempty" yaml:"cluster,omitempty"`
+	TargetID                 *string          `json:"targetID,omitempty" yaml:"targetID,omitempty"`
+	Masters                  *string          `json:"masters,omitempty" yaml:"masters,omitempty"`
+	Nodes                    *string          `json:"nodes,omitempty" yaml:"nodes,omitempty"`
+	User                     *string          `json:"user,omitempty" yaml:"user,omitempty"`
+	SSHPassword              *string          `json:"sshPassword,omitempty" yaml:"sshPassword,omitempty"`
+	SSHKey                   *string          `json:"sshKey,omitempty" yaml:"sshKey,omitempty"`
+	SSHKeyPasswd             *string          `json:"sshKeyPassphrase,omitempty" yaml:"sshKeyPassphrase,omitempty"`
+	SSHPort                  *uint16          `json:"sshPort,omitempty" yaml:"sshPort,omitempty"`
+	RegistryPass             *string          `json:"registryPassword,omitempty" yaml:"registryPassword,omitempty"`
+	CloudDomain              *string          `json:"cloudDomain,omitempty" yaml:"cloudDomain,omitempty"`
+	CloudPort                *uint16          `json:"cloudPort,omitempty" yaml:"cloudPort,omitempty"`
+	MaxPods                  *int             `json:"maxPods,omitempty" yaml:"maxPods,omitempty"`
+	OpenEBSStorage           *string          `json:"openebsStorage,omitempty" yaml:"openebsStorage,omitempty"`
+	ContainerdStorage        *string          `json:"containerdStorage,omitempty" yaml:"containerdStorage,omitempty"`
+	PodCIDR                  *string          `json:"podCIDR,omitempty" yaml:"podCIDR,omitempty"`
+	ServiceCIDR              *string          `json:"serviceCIDR,omitempty" yaml:"serviceCIDR,omitempty"`
+	ServiceNodePortRange     *string          `json:"serviceNodePortRange,omitempty" yaml:"serviceNodePortRange,omitempty"`
+	CiliumVersion            *string          `json:"ciliumVersion,omitempty" yaml:"ciliumVersion,omitempty"`
+	CiliumMaskSize           *string          `json:"ciliumMaskSize,omitempty" yaml:"ciliumMaskSize,omitempty"`
+	CertPath                 *string          `json:"certPath,omitempty" yaml:"certPath,omitempty"`
+	KeyPath                  *string          `json:"keyPath,omitempty" yaml:"keyPath,omitempty"`
+	EnableACME               *bool            `json:"enableACME,omitempty" yaml:"enableACME,omitempty"`
+	Proxy                    *bool            `json:"proxy,omitempty" yaml:"proxy,omitempty"`
+	DryRun                   *bool            `json:"dryRun,omitempty" yaml:"dryRun,omitempty"`
+	ConfigDir                *string          `json:"configDir,omitempty" yaml:"configDir,omitempty"`
+	WaitTimeout              *configDuration  `json:"waitTimeout,omitempty" yaml:"waitTimeout,omitempty"`
 }
 
 // LoadConfigFile reads a strict YAML configuration file. An empty path means
@@ -461,6 +461,17 @@ func ConfigFromEnv(lookup func(string) (string, bool)) Config {
 }
 
 func (c Config) Validate() error {
+	return c.validate(true)
+}
+
+// ValidateForManifest validates the configuration in the context of the
+// distribution being installed. Only the Cloud distribution requires a cloud
+// domain; platform distributions do not install a Cloud ingress.
+func (c Config) ValidateForManifest(manifest *distribution.Manifest) error {
+	return c.validate(manifest != nil && manifest.Name == "cloud")
+}
+
+func (c Config) validate(requireCloudDomain bool) error {
 	if strings.TrimSpace(c.Distribution) == "" {
 		return errors.New("distribution is required")
 	}
@@ -470,7 +481,7 @@ func (c Config) Validate() error {
 	if strings.TrimSpace(c.Masters) == "" {
 		return errors.New("masters are required")
 	}
-	if strings.TrimSpace(c.CloudDomain) == "" {
+	if requireCloudDomain && strings.TrimSpace(c.CloudDomain) == "" {
 		return errors.New("cloud domain is required")
 	}
 	if err := validateServiceNodePortRange(c.ServiceNodePortRange); err != nil {
@@ -642,13 +653,16 @@ func ResolveImagesWithOptions(manifest *distribution.Manifest, options distribut
 	return images, plans, nil
 }
 
-func (i Images) RewriteProxy() Images {
-	rewrite := func(image string) string {
-		if strings.HasPrefix(image, "ghcr.io/") {
-			return "ghcr.dockerproxy.net/" + strings.TrimPrefix(image, "ghcr.io/")
-		}
-		return image
+// rewriteProxyImage routes ghcr.io images through the docker proxy.
+func rewriteProxyImage(image string) string {
+	if strings.HasPrefix(image, "ghcr.io/") {
+		return "ghcr.dockerproxy.net/" + strings.TrimPrefix(image, "ghcr.io/")
 	}
+	return image
+}
+
+func (i Images) RewriteProxy() Images {
+	rewrite := rewriteProxyImage
 	return Images{
 		Kubernetes: rewrite(i.Kubernetes), Cilium: rewrite(i.Cilium), CertManager: rewrite(i.CertManager),
 		Helm: rewrite(i.Helm), OpenEBS: rewrite(i.OpenEBS), Higress: rewrite(i.Higress),
@@ -904,7 +918,7 @@ func (i *Installer) cleanupArtifactForImage(image string) (cleanupHookArtifact, 
 }
 
 func (i *Installer) Install(ctx context.Context, manifest *distribution.Manifest) error {
-	if err := i.Config.Validate(); err != nil {
+	if err := i.Config.ValidateForManifest(manifest); err != nil {
 		return err
 	}
 	if i.Runner == nil {
@@ -924,10 +938,10 @@ func (i *Installer) Install(ctx context.Context, manifest *distribution.Manifest
 		return i.recordInstalledState(ctx, manifest)
 	}
 	images, buildPlans, err := ResolveImagesWithOptions(manifest, distribution.ResolveOptions{
-		Mode:        i.Config.PackageMode,
-		SourceRoot:  i.Config.SourceRoot,
+		Mode:          i.Config.PackageMode,
+		SourceRoot:    i.Config.SourceRoot,
 		BuildCacheDir: i.Config.BuildCache,
-		WorkDir:     workDir,
+		WorkDir:       workDir,
 	})
 	if err != nil {
 		return err
@@ -1174,13 +1188,18 @@ func containsString(values []string, value string) bool {
 
 func (i *Installer) installBootstrap(ctx context.Context, manifest *distribution.Manifest, workDir string) error {
 	resolved, err := distribution.ResolvePackages(manifest, distribution.ResolveOptions{
-		Mode:        i.Config.PackageMode,
-		SourceRoot:  i.Config.SourceRoot,
+		Mode:          i.Config.PackageMode,
+		SourceRoot:    i.Config.SourceRoot,
 		BuildCacheDir: i.Config.BuildCache,
-		WorkDir:     workDir,
+		WorkDir:       workDir,
 	})
 	if err != nil {
 		return err
+	}
+	if i.Config.Proxy && i.Config.PackageMode == distribution.ResolveRemote {
+		for index := range resolved {
+			resolved[index].Image = rewriteProxyImage(resolved[index].Image)
+		}
 	}
 	buildPlans := make([]distribution.BuildPlan, 0, len(resolved))
 	images := make(map[string]string, len(resolved))
@@ -1633,6 +1652,7 @@ func (i *Installer) installDistributionPackages(ctx context.Context, resolved []
 func isCloudPackage(name string) bool {
 	return strings.HasPrefix(name, "sealos-cloud-")
 }
+
 // hashDirectory computes a deterministic SHA256 hash of a directory's contents.
 // It includes relative file paths (sorted) and their contents, ignoring file
 // metadata (permissions, timestamps) to produce reproducible cache keys.
@@ -1741,7 +1761,6 @@ func (i *Installer) cachedBuildCommand(ctx context.Context, plan distribution.Bu
 	}
 	return nil
 }
-
 
 func (i *Installer) run(ctx context.Context, command Command) error {
 	line := command.RedactedString()

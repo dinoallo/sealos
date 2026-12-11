@@ -26,12 +26,22 @@ func fingerprint(value interface{}) string {
 	return "sha256:" + hex.EncodeToString(digest[:])
 }
 
-// Fingerprint returns the stable identity of a package manifest.
+// Fingerprint returns the stable identity of a package manifest. The
+// description is presentation metadata and is excluded so inline and
+// repository-backed manifests produce the same identity.
 func (p Package) Fingerprint() string {
-	return fingerprint(p)
+	identity := p
+	identity.Description = ""
+	return fingerprint(identity)
 }
 
-// Fingerprint returns the stable identity of a distribution manifest.
+// Fingerprint returns the stable identity of a distribution manifest. The
+// local package repository path and description are excluded because they are
+// installation and presentation details, not part of the distribution
+// identity.
 func (m Manifest) Fingerprint() string {
-	return fingerprint(m)
+	identity := m
+	identity.PackageRepo = ""
+	identity.Description = ""
+	return fingerprint(identity)
 }

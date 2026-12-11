@@ -50,7 +50,7 @@ func IncrementalPackageBlockReason(name string) string {
 // InstallIncrementalPackage executes one independently installable package.
 // The caller is responsible for transaction and package-state persistence.
 func (i *Installer) InstallIncrementalPackage(ctx context.Context, item distribution.ResolvedPackage) error {
-	if err := i.Config.Validate(); err != nil {
+	if err := i.Config.ValidateForManifest(nil); err != nil {
 		return err
 	}
 	if i.Runner == nil {

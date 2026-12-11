@@ -256,3 +256,40 @@ func packageNames(packages []ResolvedPackage) []string {
 	}
 	return names
 }
+
+func TestManifestFingerprintIgnoresPackageRepo(t *testing.T) {
+	manifest := Manifest{
+		Name:    "platform",
+		Version: "v0.1.0",
+		Packages: []DistributionPackage{{
+			Ref:       "base@v1.0.0",
+			DependsOn: []PackageDependency{},
+		}},
+	}
+	withLocalRepo := manifest
+	withLocalRepo.PackageRepo = "/tmp/package-repo"
+	withRemoteRepo := manifest
+	withRemoteRepo.PackageRepo = "https://example.com/repo.git"
+	require.Equal(t, withLocalRepo.Fingerprint(), withRemoteRepo.Fingerprint())
+}
+
+func TestPackageFingerprintIgnoresDescription(t *testing.T) {
+	pkg := Package{Name: "base", Version: "v1.0.0"}
+	withDescription := pkg
+	withDescription.Description = "a base package"
+	require.Equal(t, pkg.Fingerprint(), withDescription.Fingerprint())
+}
+
+func TestManifestFingerprintIgnoresDescription(t *testing.T) {
+	manifest := Manifest{
+		Name:    "platform",
+		Version: "v0.1.0",
+		Packages: []DistributionPackage{{
+			Ref:       "base@v1.0.0",
+			DependsOn: []PackageDependency{},
+		}},
+	}
+	withDescription := manifest
+	withDescription.Description = "a platform distribution"
+	require.Equal(t, manifest.Fingerprint(), withDescription.Fingerprint())
+}

@@ -1,6 +1,6 @@
 # Inline distributionManifest workflow
 
-当 `sealos distribution --help` 只有 `install` / `status` / `reset`，且 install 支持 `--config` 但没有 `--repo` / `--offline` 时，使用本工作流。当前仓库的 `distribution install` 实现属于这一种。
+当 `sealos distribution --help` 只有 `install` / `status` / `reset`，且 install 支持 `--config` 但没有 `--repo` / `--offline` 时，使用本工作流。当前仓库的 `distribution install` 同时支持 repo-based 和内联 manifest；需要固定 manifest、或使用旧版 CLI 时，使用本工作流。
 
 ## 关键规则
 

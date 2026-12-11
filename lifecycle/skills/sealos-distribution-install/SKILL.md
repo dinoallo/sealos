@@ -29,7 +29,7 @@ sealos distribution install --help
 | 输入 | 说明 | 默认值 |
 | --- | --- | --- |
 | masters | master 节点，逗号分隔，可带 `:端口` | 无，必填 |
-| cloudDomain | Sealos Cloud 访问域名 | 无，必填 |
+| cloudDomain | Sealos Cloud 访问域名；platform distribution 可省略 | 无，`cloud` 必填 |
 | SSH 用户 | 连接目标主机 | `root` |
 | SSH 私钥 | 私钥路径 | `~/.ssh/id_rsa` |
 | SSH 端口 | SSH 端口 | `22` |
@@ -54,7 +54,7 @@ sealos distribution install --help
 1. **检测 CLI**：按上面的规则选择 repo-based 或 inline 工作流。
 2. **检查现状**：先执行 `sealos distribution status --cluster <cluster>`；如果已有状态，报告并确认是否继续，不要直接覆盖。repo-based 还可以执行 `sealos repo status` 或 `sealos distribution list`。
 3. **准备配置**：
-   - repo-based：优先用 `--distribution <ref> --masters ... --cloud-domain ...`；参数多时写严格 YAML 配置文件，通过 `--config` 传入。
+   - repo-based：优先用 `--distribution <ref> --masters ...`；`cloud` distribution 再加 `--cloud-domain ...`；参数多时写严格 YAML 配置文件，通过 `--config` 传入。
    - inline：必须准备包含 `distributionManifest` 的配置文件；仅传 `--distribution` 会报 `distribution manifest could not be resolved; define packages inline in the config file`。
 4. **预检**：确认 `sealos` 可执行、SSH 可达（例如 `ssh -o BatchMode=yes -i <key> -p <port> <user>@<master> true`）、目标端口和域名可达。SSH 不通时停止并报告，不要继续安装。
 5. **dry-run**：执行 `sealos distribution install ... --interactive=false --dry-run`。检查解析出的镜像、package 顺序和命令；dry-run 不写 package state。
@@ -69,7 +69,7 @@ sealos distribution install --help
 
 ## 常见错误
 
-- `masters are required` / `cloud domain is required`：非交互模式缺少必填值；补 `--masters` / `--cloud-domain` 或配置文件字段。
+- `masters are required` / `cloud domain is required`：非交互模式缺少必填值；补 `--masters`，`cloud` distribution 还要补 `--cloud-domain` 或配置文件字段。
 - `distribution manifest could not be resolved; define packages inline in the config file`：inline CLI 没有 `--config`，或配置里没有 `distributionManifest`。
 - `package <ref>: remote mode requires a remote image in the distribution`：remote 模式下该 package 缺少 `remote.image`；补上或改用 `source` / `hybrid`。
 - `package ... build context not found` / `Kubefile not found`：source 或 hybrid 的 `packageRepo` 路径，或 `packages/<name>/<version>/Kubefile` 布局不对。

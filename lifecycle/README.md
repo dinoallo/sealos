@@ -63,10 +63,6 @@ $ sealos run labring/redis-operator:3.1.4
 
 ## Installing Sealos Cloud from a Distribution
 
-> **Current status:** the CLI in this branch resolves inline distribution
-> manifests through `--config`. The repo-based commands below describe the
-> planned UX; see [the distribution CLI TODO](docs/TODO.md).
-
 Versioned Sealos Cloud installations are tracked by distribution manifests in the external Sealos package repository.
 The CLI caches that Git repository locally and updates it at most once per day:
 
@@ -74,8 +70,18 @@ The CLI caches that Git repository locally and updates it at most once per day:
 sealos repo sync
 sealos repo status
 sealos distribution list
-sealos distribution install cloud-pro@v5.1.2-rc6
+sealos distribution show platform@v0.1.0
+sealos distribution validate platform@v0.1.0
+sealos distribution install platform@v0.1.0 --masters 192.0.2.10:22 --interactive=false
 ```
+
+`distribution install` resolves the manifest from the repository cache. It still accepts an inline
+`distributionManifest` through `--config`; inline metadata takes precedence over the repository. Add
+`--validate` to validate the configuration and manifest without installing, and `--dry-run` to print the resolved
+package order and the commands without executing them.
+
+`cloudDomain` is only required for the `cloud` distribution. Platform distributions do not install a Cloud ingress,
+so it may be omitted for them.
 
 After installing a distribution, the CLI records its package state on the control machine under
 `/var/lib/sealos/package-state/`. Repository synchronization only updates the local catalog; it does not change a
@@ -114,6 +120,22 @@ sealos distribution adopt cloud-pro@v5.1.2-rc6 --cluster default --masters 192.0
 Use a different `--cluster` value when the same control machine manages multiple clusters, and `--state-dir` to
 select a different state root for an isolated environment or test.
 
+To install without network access to the package repository, export a bundle and install from it:
+
+```shell
+sealos distribution export platform@v0.1.0 --output platform.tar
+sealos distribution install platform@v0.1.0 --bundle platform.tar \
+  --masters 192.0.2.10:22 --interactive=false
+```
+
+The bundle contains the distribution manifest, package metadata, and the image list. Add `--prefetch` to pull and
+save every package image into the bundle for a fully offline control machine. `--offline` uses the existing
+repository cache without network access.
+
+Before installing, `sealos distribution preflight <distribution@version>` checks the configuration, manifest
+resolution, SSH reachability, disk space, listening ports, containerd, and registry access. Checks that require a
+remote node are skipped when no master or SSH key is configured.
+
 Use `--refresh` to force a repository update or `--offline` to use the existing cache. The repository can be
 overridden with `--repo`, `--repo-ref`, and `--repo-cache`, or with `SEALOS_PACKAGE_REPO`,
 `SEALOS_PACKAGE_REPO_REF`, and `SEALOS_PACKAGE_REPO_CACHE`. The default repository is
@@ -125,7 +147,7 @@ The persistent configuration file is `$XDG_CONFIG_HOME/sealos/config.yaml` or
 ```yaml
 repository:
   url: https://github.com/dinoallo/sealos-package-repository.git
-  ref: main
+  ref: master
 ```
 
 Configuration precedence is CLI flags, environment variables, this file, then built-in defaults. The cache path is
@@ -134,10 +156,12 @@ derived from the repository URL and ref when `cacheDir` is omitted.
 A minimal repository layout is available at
 `https://github.com/dinoallo/sealos-package-repository.git`.
 
-Use `--interactive=false` with `--masters` and `--cloud-domain` for automation. The legacy
-`scripts/cloud/install-v2.sh` entrypoint remains as a compatibility wrapper and forwards to this command.
+Use `--interactive=false` with `--masters` for automation; add `--cloud-domain` for the `cloud`
+distribution. The legacy `scripts/cloud/install-v2.sh` entrypoint remains as a compatibility wrapper and
+forwards to this command.
 
-Installation parameters can also be kept in a YAML file and passed to both `install` and `update`:
+Installation parameters can also be kept in a YAML file and passed to both `install` and `update`.
+`cloudDomain` is only required for the `cloud` distribution; omit it for platform distributions.
 
 ```yaml
 cluster: prod
@@ -183,27 +207,12 @@ the distribution manifest is used by default. Override it explicitly with `--cil
 `SEALOS_V2_CILIUM_VERSION`; for example, Cloud-Pro rc6 lists `v1.16.9` first, while the platform example selects
 its only Cilium package, `v1.17.1`.
 
-`source` remains supported for legacy packages. New packages should use ordered `sources`: the first available local
-checkout is preferred, and a Git source is cloned automatically when the local checkout is unavailable. `source.path`
-is the package's own source checkout; use an absolute path when packages live in different repositories. Each Git
-source is cached persistently and can be overridden with `--source-cache` or `SEALOS_V2_SOURCE_CACHE`.
-
-```yaml
-sources:
-  - type: local
-    path: /path/to/sealos-cloud-user-controller
-    context: deploy
-    file: Kubefile
-  - type: git
-    url: https://github.com/labring/sealos-cloud-user-controller.git
-    ref: v5.1.0
-    context: deploy
-    file: Kubefile
-```
-
-`--source-root` is only a compatibility base for legacy manifests with relative local paths. `source` mode requires
-every package to resolve to source. `hybrid` mode builds packages with available source and uses their remote image
-for packages without source metadata. Core images whose build sources are not published remain remote-only.
+`source` mode builds each package from the package repository's
+`packages/<name>/<version>/Kubefile` build context. It requires a readable local checkout, for example
+`--repo-cache /path/to/sealos-package-repository --offline`, or an inline `distributionManifest.packageRepo` that
+points at the checkout. Build artifacts are cached under `--build-cache`. `hybrid` mode prefers the remote image and
+falls back to the source build when a package has no remote image. Core images whose build sources are not published
+remain remote-only. `--source-root` is a compatibility base for legacy manifests with relative local paths.
 
 ### Agent Skill
 
