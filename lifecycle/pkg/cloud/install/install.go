@@ -1373,12 +1373,23 @@ func (i *Installer) installPackageDependencies(ctx context.Context, resolved []d
 		return nil, err
 	}
 	delete(needed, target)
+	installed, err := i.installedPackages()
+	if err != nil {
+		return nil, err
+	}
 	for _, item := range resolved {
 		if !needed[item.Package.Ref()] {
 			continue
 		}
 		if item.Package.Name == "cilium" {
 			return nil, fmt.Errorf("package %s cannot be a Kubernetes prerequisite", item.Package.Ref())
+		}
+		if recorded, ok := installed[item.Package.Name]; ok && satisfiesPackage(recorded, distribution.InstalledPackage{Fingerprint: item.Package.Fingerprint()}) {
+			// Infrastructure inits rewrite systemd units and reload the manager.
+			// Re-running them on an already installed target is redundant and
+			// has been observed to crash PID 1 on Ubuntu 24.04 (systemd 255).
+			i.info("Skipping package dependency %s: already installed", item.Package.Ref())
+			continue
 		}
 		if err := i.runPackage(ctx, i.systemPackageCommand(item.Image)); err != nil {
 			return nil, fmt.Errorf("install package dependency %s: %w", item.Package.Ref(), err)

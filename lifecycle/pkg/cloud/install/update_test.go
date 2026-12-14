@@ -167,6 +167,7 @@ func TestInstallPackageDependenciesUsesDeclaredOrder(t *testing.T) {
 	cfg := DefaultConfig()
 	cfg.Masters = "192.0.2.10"
 	cfg.User = "root"
+	cfg.StateDir = t.TempDir()
 	installer := Installer{Config: cfg, Runner: runner, Stdout: io.Discard}
 	resolved := []distribution.ResolvedPackage{
 		{Package: distribution.Package{Name: "containerd", Version: "v1"}, Image: "ghcr.io/example/containerd:v1"},
@@ -181,6 +182,103 @@ func TestInstallPackageDependenciesUsesDeclaredOrder(t *testing.T) {
 	require.Contains(t, runner.commands[1], "sealos run --package --force ghcr.io/example/containerd:v1")
 	require.Contains(t, runner.commands[1], "--masters 192.0.2.10")
 	require.Equal(t, "sealos rmi --force ghcr.io/example/containerd:v1", runner.commands[2])
+}
+
+func TestInstallPackageDependenciesSkipsUnchangedInstalledPackages(t *testing.T) {
+	runner := &recordingRunner{}
+	cfg := DefaultConfig()
+	cfg.Masters = "192.0.2.10"
+	cfg.User = "root"
+	cfg.StateDir = t.TempDir()
+	installer := Installer{Config: cfg, Runner: runner, Stdout: io.Discard}
+	containerd := distribution.Package{Name: "containerd", Version: "v1"}
+	registry := distribution.Package{Name: "registry", Version: "v1"}
+	resolved := []distribution.ResolvedPackage{
+		{Package: containerd, Image: "ghcr.io/example/containerd:v1"},
+		{Package: registry, Image: "ghcr.io/example/registry:v1"},
+		{Package: distribution.Package{Name: "kubernetes", Version: "v1"}, Image: "ghcr.io/example/kubernetes:v1", Dependencies: []string{"containerd@v1", "registry@v1"}},
+	}
+	store, err := distribution.NewStateStore(cfg.StateDir, cfg.ClusterName)
+	require.NoError(t, err)
+	require.NoError(t, store.Save(&distribution.State{Packages: []distribution.InstalledPackage{
+		distribution.NewInstalledPackage(containerd, "ghcr.io/example/containerd:v1", distribution.ResolveRemote, distribution.PackageStatusInstalled),
+	}}))
+
+	installed, err := installer.installPackageDependencies(context.Background(), resolved, "kubernetes")
+	require.NoError(t, err)
+	require.Equal(t, map[string]bool{"containerd@v1": true, "registry@v1": true}, installed)
+	require.Len(t, runner.commands, 3)
+	require.Equal(t, "sealos pull -q ghcr.io/example/registry:v1", runner.commands[0])
+	require.Contains(t, runner.commands[1], "sealos run --package --force ghcr.io/example/registry:v1")
+	require.Equal(t, "sealos rmi --force ghcr.io/example/registry:v1", runner.commands[2])
+}
+
+func TestInstallPackageDependenciesRerunsChangedOrCleanedPackages(t *testing.T) {
+	cases := map[string]func(*distribution.InstalledPackage){
+		"changed fingerprint": func(pkg *distribution.InstalledPackage) { pkg.Fingerprint = "sha256:other" },
+		"cleaned by reset":    func(pkg *distribution.InstalledPackage) { pkg.CleanupDone = true },
+	}
+	for name, mutate := range cases {
+		t.Run(name, func(t *testing.T) {
+			runner := &recordingRunner{}
+			cfg := DefaultConfig()
+			cfg.Masters = "192.0.2.10"
+			cfg.User = "root"
+			cfg.StateDir = t.TempDir()
+			installer := Installer{Config: cfg, Runner: runner, Stdout: io.Discard}
+			containerd := distribution.Package{Name: "containerd", Version: "v1"}
+			resolved := []distribution.ResolvedPackage{
+				{Package: containerd, Image: "ghcr.io/example/containerd:v1"},
+				{Package: distribution.Package{Name: "kubernetes", Version: "v1"}, Image: "ghcr.io/example/kubernetes:v1", Dependencies: []string{"containerd@v1"}},
+			}
+			store, err := distribution.NewStateStore(cfg.StateDir, cfg.ClusterName)
+			require.NoError(t, err)
+			artifact, err := store.SaveCleanupArtifact("containerd@v1", []byte("#!/bin/sh\ntrue\n"))
+			require.NoError(t, err)
+			recorded := distribution.NewInstalledPackage(containerd, "ghcr.io/example/containerd:v1", distribution.ResolveRemote, distribution.PackageStatusInstalled)
+			recorded.Cleanup = &distribution.CleanupHook{Path: "/opt/package-clean.sh", Artifact: artifact}
+			mutate(&recorded)
+			require.NoError(t, store.Save(&distribution.State{Packages: []distribution.InstalledPackage{recorded}}))
+
+			installed, err := installer.installPackageDependencies(context.Background(), resolved, "kubernetes")
+			require.NoError(t, err)
+			require.Equal(t, map[string]bool{"containerd@v1": true}, installed)
+			require.Len(t, runner.commands, 3)
+			require.Contains(t, runner.commands[1], "sealos run --package --force ghcr.io/example/containerd:v1")
+		})
+	}
+}
+
+func TestRecordInstalledStateKeepsCleanupHookOfUnchangedPackage(t *testing.T) {
+	cfg := DefaultConfig()
+	cfg.Masters = "192.0.2.10"
+	cfg.CloudDomain = "cloud.example.com"
+	cfg.ClusterName = "prod"
+	cfg.StateDir = t.TempDir()
+	manifest := &distribution.Manifest{
+		Name:    "cloud",
+		Version: "v1.0.0",
+		Packages: []distribution.DistributionPackage{
+			{Ref: "demo@v1.0.0", Remote: &distribution.Remote{Image: "ghcr.io/example/demo:v1.0.0"}},
+		},
+	}
+	installed, err := InstalledPackages(manifest, distribution.ResolveRemote, "")
+	require.NoError(t, err)
+	store, err := distribution.NewStateStore(cfg.StateDir, cfg.ClusterName)
+	require.NoError(t, err)
+	artifact, err := store.SaveCleanupArtifact("demo@v1.0.0", []byte("#!/bin/sh\ntrue\n"))
+	require.NoError(t, err)
+	recorded := installed[0]
+	recorded.Cleanup = &distribution.CleanupHook{Path: "/opt/package-clean.sh", Artifact: artifact}
+	require.NoError(t, store.Save(&distribution.State{Distribution: "cloud@v0.9.0", Packages: []distribution.InstalledPackage{recorded}}))
+
+	installer := Installer{Config: cfg}
+	require.NoError(t, installer.recordInstalledState(context.Background(), manifest))
+	state, err := store.Load()
+	require.NoError(t, err)
+	require.Equal(t, "cloud@v1.0.0", state.Distribution)
+	require.Equal(t, recorded.Cleanup, state.Packages[0].Cleanup)
+	require.False(t, state.Packages[0].CleanupDone)
 }
 
 func TestCapturePackageCleanupHookExtractsExecutableScript(t *testing.T) {

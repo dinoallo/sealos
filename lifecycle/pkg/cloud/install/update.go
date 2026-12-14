@@ -121,6 +121,10 @@ func (i *Installer) recordInstalledState(ctx context.Context, manifest *distribu
 		return err
 	}
 	defer unlock()
+	previous, err := recordedPackages(store)
+	if err != nil {
+		return err
+	}
 	for index := range packages {
 		if artifact, ok := i.cleanupArtifactForImage(packages[index].Image); ok {
 			relative, err := store.SaveCleanupArtifact(packages[index].Ref(), artifact.Script)
@@ -128,6 +132,12 @@ func (i *Installer) recordInstalledState(ctx context.Context, manifest *distribu
 				return fmt.Errorf("save cleanup hook for %s: %w", packages[index].Ref(), err)
 			}
 			packages[index].Cleanup = &distribution.CleanupHook{Path: artifact.Path, Artifact: relative}
+			continue
+		}
+		// An unchanged package whose init was skipped did not get its hook
+		// captured again; keep the hook recorded by its original installation.
+		if prior, ok := previous[packages[index].Name]; ok && prior.Cleanup != nil && satisfiesPackage(prior, packages[index]) {
+			packages[index].Cleanup = &distribution.CleanupHook{Path: prior.Cleanup.Path, Artifact: prior.Cleanup.Artifact}
 		}
 	}
 	state := &distribution.State{
@@ -167,6 +177,37 @@ func (i *Installer) InstalledPackage(item distribution.ResolvedPackage, mode dis
 	}
 	installed.Cleanup = &distribution.CleanupHook{Path: artifact.Path, Artifact: relative}
 	return installed, nil
+}
+
+// satisfiesPackage reports whether a recorded package already reflects the
+// desired manifest and was not cleaned up by a reset.
+func satisfiesPackage(recorded, desired distribution.InstalledPackage) bool {
+	return recorded.Fingerprint == desired.Fingerprint && !recorded.CleanupDone
+}
+
+// installedPackages returns the packages recorded for this target, keyed by
+// package name. A target without state is a fresh installation.
+func (i *Installer) installedPackages() (map[string]distribution.InstalledPackage, error) {
+	store, err := i.stateStore()
+	if err != nil {
+		return nil, err
+	}
+	return recordedPackages(store)
+}
+
+func recordedPackages(store *distribution.StateStore) (map[string]distribution.InstalledPackage, error) {
+	state, err := store.Load()
+	if errors.Is(err, distribution.ErrPackageStateNotFound) {
+		return map[string]distribution.InstalledPackage{}, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("load package state: %w", err)
+	}
+	packages := make(map[string]distribution.InstalledPackage, len(state.Packages))
+	for _, pkg := range state.Packages {
+		packages[pkg.Name] = pkg
+	}
+	return packages, nil
 }
 
 func (i *Installer) stateStore() (*distribution.StateStore, error) {
