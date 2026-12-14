@@ -76,8 +76,8 @@ func (i *Installer) InstallIncrementalPackage(ctx context.Context, item distribu
 	if i.Config.Proxy && i.Config.PackageMode == distribution.ResolveRemote && strings.HasPrefix(image, "ghcr.io/") {
 		image = "ghcr.dockerproxy.net/" + strings.TrimPrefix(image, "ghcr.io/")
 	}
-	command := i.incrementalPackageCommand(item.Package.Name, image)
-	if err := i.runPackage(ctx, command); err != nil {
+	env := incrementalPackageEnv(i.Config, item.Package.Name)
+	if err := i.runDistributionPackage(ctx, image, env); err != nil {
 		return err
 	}
 	if item.Package.Name == "sealos-oss" {
@@ -88,19 +88,38 @@ func (i *Installer) InstallIncrementalPackage(ctx context.Context, item distribu
 	return nil
 }
 
-func (i *Installer) incrementalPackageCommand(name, image string) Command {
+// runDistributionPackage runs one add-on package image. Images that declare
+// the package init label run through the package lifecycle: a plain
+// `sealos run` only executes the image CMD and never reaches the init hook.
+func (i *Installer) runDistributionPackage(ctx context.Context, image string, env map[string]string) error {
+	if err := i.pullImage(ctx, image, ""); err != nil {
+		return err
+	}
+	packageImage, err := i.imageHasPackageInit(ctx, image)
+	if err != nil {
+		return err
+	}
+	if packageImage {
+		return i.runPulledPackage(ctx, i.packageImageWithEnvs(image, env))
+	}
+	return i.runPulledPackage(ctx, i.imageWithEnvs(image, env))
+}
+
+// incrementalPackageEnv returns the environment the standalone package
+// installer passes to a package image.
+func incrementalPackageEnv(cfg Config, name string) map[string]string {
 	switch name {
 	case "openebs":
-		return i.imageWithEnv(image, "OPENEBS_STORAGE_PREFIX", i.Config.OpenEBSStorage)
+		return map[string]string{"OPENEBS_STORAGE_PREFIX": cfg.OpenEBSStorage}
 	case "higress":
-		return i.imageWithEnvs(image, map[string]string{
-			"SEALOS_CLOUD_PORT":   strconv.Itoa(int(i.Config.CloudPort)),
-			"SEALOS_CLOUD_DOMAIN": i.Config.CloudDomain,
-		})
+		return map[string]string{
+			"SEALOS_CLOUD_PORT":   strconv.Itoa(int(cfg.CloudPort)),
+			"SEALOS_CLOUD_DOMAIN": cfg.CloudDomain,
+		}
 	case "sealos-oss":
-		return i.imageWithEnv(image, "SEALOS_V2_SERVICE_NODEPORT_RANGE", i.Config.ServiceNodePortRange)
+		return map[string]string{"SEALOS_V2_SERVICE_NODEPORT_RANGE": cfg.ServiceNodePortRange}
 	default:
-		return i.runImage(image)
+		return nil
 	}
 }
 

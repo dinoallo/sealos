@@ -53,6 +53,34 @@ func TestInstallIncrementalPackageRunsStandaloneImage(t *testing.T) {
 	}, runner.commands)
 }
 
+func TestRunDistributionPackageUsesPackageLifecycleForInitImages(t *testing.T) {
+	runner := &recordingRunner{inspect: `{"OCIv1":{"Config":{"Labels":{"init":"bash opt/sealos/package-init.sh"}}}}`}
+	cfg := DefaultConfig()
+	cfg.Masters = "192.0.2.10"
+	cfg.User = "root"
+	installer := Installer{Config: cfg, Runner: runner, Stdout: io.Discard}
+
+	require.NoError(t, installer.runDistributionPackage(context.Background(), "ghcr.io/example/demo:v1", map[string]string{"DEMO": "on"}))
+	require.Len(t, runner.commands, 3)
+	require.Equal(t, "sealos pull -q ghcr.io/example/demo:v1", runner.commands[0])
+	require.Contains(t, runner.commands[1], "sealos run --package --force ghcr.io/example/demo:v1")
+	require.Contains(t, runner.commands[1], "--env DEMO=on")
+	require.Equal(t, "sealos rmi --force ghcr.io/example/demo:v1", runner.commands[2])
+}
+
+func TestRunDistributionPackageRunsImageCommandWithoutInitLabel(t *testing.T) {
+	runner := &recordingRunner{inspect: `{"OCIv1":{"Config":{"Labels":{}}}}`}
+	cfg := DefaultConfig()
+	cfg.Masters = "192.0.2.10"
+	cfg.User = "root"
+	installer := Installer{Config: cfg, Runner: runner, Stdout: io.Discard}
+
+	require.NoError(t, installer.runDistributionPackage(context.Background(), "ghcr.io/example/demo:v1", nil))
+	require.Len(t, runner.commands, 3)
+	require.Contains(t, runner.commands[1], "sealos run --force ghcr.io/example/demo:v1")
+	require.NotContains(t, runner.commands[1], "--package")
+}
+
 func TestClusterNameIsPassedToPackageCommands(t *testing.T) {
 	cfg := DefaultConfig()
 	cfg.ClusterName = "prod"
@@ -329,6 +357,7 @@ func TestResetContinuesAfterPackageCleanupFailure(t *testing.T) {
 
 type recordingRunner struct {
 	commands []string
+	inspect  string
 }
 
 func (r *recordingRunner) Run(_ context.Context, command Command) error {
@@ -336,7 +365,10 @@ func (r *recordingRunner) Run(_ context.Context, command Command) error {
 	return nil
 }
 
-func (r *recordingRunner) Output(context.Context, Command) ([]byte, error) {
+func (r *recordingRunner) Output(_ context.Context, command Command) ([]byte, error) {
+	if r.inspect != "" && len(command.Args) > 0 && command.Args[0] == "inspect" {
+		return []byte(r.inspect), nil
+	}
 	return []byte(""), nil
 }
 

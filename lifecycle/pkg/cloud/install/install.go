@@ -876,6 +876,9 @@ func (i *Installer) imageHasPackageInit(ctx context.Context, image string) (bool
 	if err != nil {
 		return false, fmt.Errorf("inspect package image %s: %w", image, err)
 	}
+	if len(strings.TrimSpace(string(output))) == 0 {
+		return false, nil
+	}
 	var inspected struct {
 		OCIv1 *struct {
 			Config struct {
@@ -1550,11 +1553,11 @@ func (i *Installer) installDistributionPackages(ctx context.Context, resolved []
 		if preinstalled[item.Package.Ref()] {
 			continue
 		}
-		command := i.runImage(item.Image)
+		env := map[string]string{}
 		if name == "sealos-oss" {
-			command = i.imageWithEnv(item.Image, "SEALOS_V2_SERVICE_NODEPORT_RANGE", i.Config.ServiceNodePortRange)
+			env["SEALOS_V2_SERVICE_NODEPORT_RANGE"] = i.Config.ServiceNodePortRange
 		}
-		if err := i.runPackage(ctx, command); err != nil {
+		if err := i.runDistributionPackage(ctx, item.Image, env); err != nil {
 			return fmt.Errorf("install package %s: %w", item.Package.Ref(), err)
 		}
 		if name == "sealos-oss" {
@@ -1807,6 +1810,15 @@ func (i *Installer) runPackage(ctx context.Context, command Command) error {
 	}
 	if err := i.pullImage(ctx, image, ""); err != nil {
 		return err
+	}
+	return i.runPulledPackage(ctx, command)
+}
+
+// runPulledPackage executes a package image that already exists locally.
+func (i *Installer) runPulledPackage(ctx context.Context, command Command) error {
+	image := commandImage(command)
+	if image == "" {
+		return nil
 	}
 	if err := i.capturePackageCleanupHook(ctx, image); err != nil {
 		return err
