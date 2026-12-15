@@ -63,16 +63,17 @@ $ sealos run labring/redis-operator:3.1.4
 
 ## Installing Sealos Cloud from a Distribution
 
-Versioned Sealos Cloud installations are tracked by distribution manifests in the external Sealos package repository.
-The CLI caches that Git repository locally and updates it at most once per day:
+Sealos Cloud installations are tracked by distribution manifests in the external Sealos package repository.
+The `platform` distribution is rolling: `platform@latest` always resolves the current package set. The CLI caches
+that Git repository locally and updates it at most once per day:
 
 ```shell
 sealos repo sync
 sealos repo status
 sealos distribution list
-sealos distribution show platform@v0.1.0
-sealos distribution validate platform@v0.1.0
-sealos distribution install platform@v0.1.0 --masters 192.0.2.10:22 --interactive=false
+sealos distribution show platform@latest
+sealos distribution validate platform@latest
+sealos distribution install platform@latest --masters 192.0.2.10:22 --interactive=false
 ```
 
 `distribution install` resolves the manifest from the repository cache. It still accepts an inline
@@ -85,11 +86,12 @@ so it may be omitted for them.
 
 After installing a distribution, the CLI records its package state on the control machine under
 `/var/lib/sealos/package-state/`. Repository synchronization only updates the local catalog; it does not change a
-cluster. To inspect and apply a newer SOTW manifest:
+cluster. To inspect and apply a newer SOTW manifest, use the commands below. Diff and update compare package
+fingerprints, so a changed `latest` manifest is detected even though its version label does not change:
 
 ```shell
-sealos distribution diff cloud-pro@v5.1.2-rc7 --cluster default
-sealos distribution update cloud-pro@v5.1.2-rc7 --cluster default
+sealos distribution diff platform@latest --cluster default
+sealos distribution update platform@latest --cluster default
 sealos distribution status --cluster default
 ```
 
@@ -123,8 +125,8 @@ select a different state root for an isolated environment or test.
 To install without network access to the package repository, export a bundle and install from it:
 
 ```shell
-sealos distribution export platform@v0.1.0 --output platform.tar
-sealos distribution install platform@v0.1.0 --bundle platform.tar \
+sealos distribution export platform@latest --output platform.tar
+sealos distribution install platform@latest --bundle platform.tar \
   --masters 192.0.2.10:22 --interactive=false
 ```
 

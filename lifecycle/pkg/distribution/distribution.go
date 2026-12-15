@@ -25,7 +25,9 @@ var ErrNotFound = errors.New("distribution manifest not found")
 // Manifest is a distribution manifest that selects packages from a package
 // repository and optionally pins them to remote container images.
 type Manifest struct {
-	Name        string `json:"name" yaml:"name"`
+	Name string `json:"name" yaml:"name"`
+	// Version is the distribution version. It may be a rolling label such as
+	// "latest" when the distribution is updated in place.
 	Version     string `json:"version" yaml:"version"`
 	Description string `json:"description,omitempty" yaml:"description,omitempty"`
 	// PackageRepo is a Git URL or local filesystem path to a package

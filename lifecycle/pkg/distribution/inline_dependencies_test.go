@@ -136,7 +136,7 @@ dependsOn:
 func TestLoadDistributionFromYAMLWithInlineDependencies(t *testing.T) {
 	data := []byte(`
 name: platform
-version: v0.1.0
+version: latest
 packages:
   - ref: containerd@v1
     remote:

@@ -13,7 +13,7 @@ distribution manifest could not be resolved; define packages inline in the confi
 ## 最小配置示例
 
 ```yaml
-distribution: platform@v0.1.0
+distribution: platform@latest
 cluster: default
 masters: 192.0.2.10:22
 nodes: ""
@@ -26,7 +26,7 @@ registryPassword: passw0rd
 packageMode: remote
 distributionManifest:
   name: platform
-  version: v0.1.0
+  version: latest
   packages:
     - ref: kubernetes@v1.28.15
       remote:

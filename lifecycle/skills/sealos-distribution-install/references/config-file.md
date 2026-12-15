@@ -84,8 +84,8 @@ distributionManifest:
     - ref: cilium@v1.17.1
 ```
 
-- `name`、`version` 和至少一个 `packages` 必填。
-- `ref` 必须是 `name@version`，版本需要是合法 SemVer。
+- `name`、`version` 和至少一个 `packages` 必填。distribution 的 `version` 可以是滚动标签（例如 `latest`）。
+- `ref` 必须是 `name@version`，package 版本需要是合法 SemVer。
 - `remote.image` 可选；remote 模式下每个 package 都必须提供。
 - `remote.digest` 可选，用于固定镜像摘要。
 - `packageRepo` 可选；source 或 hybrid 模式必须提供，布局为 `packages/<name>/<version>/Kubefile`。
@@ -94,7 +94,7 @@ distributionManifest:
 ## 完整 inline 示例
 
 ```yaml
-distribution: platform@v0.1.0
+distribution: platform@latest
 cluster: platform-test
 masters: 192.0.2.10:22
 nodes: 192.0.2.11,192.0.2.12
@@ -111,7 +111,7 @@ serviceNodePortRange: 30000-50000
 waitTimeout: 45m
 distributionManifest:
   name: platform
-  version: v0.1.0
+  version: latest
   packageRepo: /path/to/sealos-packages
   packages:
     - ref: kubernetes@v1.28.15
