@@ -28,6 +28,8 @@
 | `cloudPort` | number | `443` | Sealos Cloud HTTPS 端口 |
 | `maxPods` | number | `120` | 每节点最大 Pod 数 |
 | `openebsStorage` | string | `/var/openebs` | OpenEBS 存储路径 |
+| `openebsLvmVolumeGroup` | string | 空 | OpenEBS LVM 卷组名；设置后启用 LVM localpv 驱动（`openebs-vg-lvm` 为默认 StorageClass），留空则安装 hostpath localpv |
+| `openebsLvmVolumeGroups` | string | 空 | 额外的 LVM StorageClass，格式 `class:vg,class:vg`；要求同时设置 `openebsLvmVolumeGroup`，且不能使用 `openebs-backup` / `openebs-vg-lvm` 这两个固定名称 |
 | `containerdStorage` | string | `/var/lib/containerd` | containerd 存储路径 |
 | `podCIDR` | string | `100.64.0.0/10` | Kubernetes Pod CIDR |
 | `serviceCIDR` | string | `10.96.0.0/22` | Kubernetes Service CIDR |
@@ -124,4 +126,5 @@ distributionManifest:
 - `certPath` 和 `keyPath` 必须同时提供，且必须是绝对路径。
 - `enableACME` 与自定义证书互斥。
 - `cluster` 只能是单段目录名，不能包含 `/`、`.` 或 `..`。
+- OpenEBS LVM：VG 名可用字母、数字、`.`、`_`、`-`、`+`，必须以字母或数字开头；`openebsLvmVolumeGroups` 里的 StorageClass 名必须是合法的小写 DNS 标签，且不能重复。对应的 CLI 参数是 `--openebs-lvm-vg` 和 `--openebs-lvm-volume-groups`，环境变量是 `SEALOS_V2_OPENEBS_LVM_VG` / `SEALOS_V2_OPENEBS_LVM_VGS`。该入口只把参数传给 `openebs` package，卷组需要事先在节点上创建好。
 - 修改配置后先 `--dry-run`，确认解析结果再执行。

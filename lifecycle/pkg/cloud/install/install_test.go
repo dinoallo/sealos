@@ -233,6 +233,21 @@ func TestConfigFromEnv(t *testing.T) {
 	require.Equal(t, "v1.17.17", cfg.CiliumVersion)
 }
 
+func TestConfigFromEnvOpenEBSLVM(t *testing.T) {
+	values := map[string]string{
+		"SEALOS_V2_OPENEBS_LVM_VG":  "vg_k8s",
+		"SEALOS_V2_OPENEBS_LVM_VGS": "fast:vg_fast",
+	}
+	cfg := ConfigFromEnv(func(key string) (string, bool) {
+		value, ok := values[key]
+		return value, ok
+	})
+	require.Equal(t, "vg_k8s", cfg.OpenEBSLVMVolumeGroup)
+	require.Equal(t, "fast:vg_fast", cfg.OpenEBSLVMVolumeGroups)
+	require.Empty(t, DefaultConfig().OpenEBSLVMVolumeGroup)
+	require.Empty(t, DefaultConfig().OpenEBSLVMVolumeGroups)
+}
+
 func TestLoadConfigFileAndApply(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "install.yaml")
 	require.NoError(t, os.WriteFile(path, []byte(`
@@ -246,6 +261,8 @@ dryRun: false
 maxPods: 200
 waitTimeout: 45m
 targetID: target-prod
+openebsLvmVolumeGroup: vg_k8s
+openebsLvmVolumeGroups: fast:vg_fast,slow:vg_slow
 `), 0o600))
 
 	fileConfig, err := LoadConfigFile(path)
@@ -266,6 +283,10 @@ targetID: target-prod
 	require.Equal(t, 200, cfg.MaxPods)
 	require.Equal(t, 45*time.Minute, cfg.WaitTimeout)
 	require.Equal(t, "target-prod", cfg.TargetID)
+	require.Equal(t, "vg_k8s", cfg.OpenEBSLVMVolumeGroup)
+	require.Equal(t, "fast:vg_fast,slow:vg_slow", cfg.OpenEBSLVMVolumeGroups)
+	require.True(t, provided["openebsLvmVolumeGroup"])
+	require.True(t, provided["openebsLvmVolumeGroups"])
 	require.True(t, provided["cloudDomain"])
 	require.True(t, provided["enableACME"])
 

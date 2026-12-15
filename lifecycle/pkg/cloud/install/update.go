@@ -110,7 +110,7 @@ func (i *Installer) runDistributionPackage(ctx context.Context, image string, en
 func incrementalPackageEnv(cfg Config, name string) map[string]string {
 	switch name {
 	case "openebs":
-		return map[string]string{"OPENEBS_STORAGE_PREFIX": cfg.OpenEBSStorage}
+		return openebsPackageEnv(cfg)
 	case "higress":
 		return map[string]string{
 			"SEALOS_CLOUD_PORT":   strconv.Itoa(int(cfg.CloudPort)),

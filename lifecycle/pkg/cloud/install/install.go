@@ -24,9 +24,11 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"os"
 	osExec "os/exec"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -136,17 +138,17 @@ global_http_external_url() {
 
 // Config contains the inputs required by the Sealos Cloud installer.
 type Config struct {
-	Distribution     string
+	Distribution         string
 	DistributionManifest *distribution.Manifest
-	PackageMode      distribution.ResolveMode
-	SourceRoot       string
-	BuildCache       string
-	StateDir         string
-	ClusterName      string
-	TargetID         string
-	RepositoryCommit string
-	Masters          string
-	Nodes            string
+	PackageMode          distribution.ResolveMode
+	SourceRoot           string
+	BuildCache           string
+	StateDir             string
+	ClusterName          string
+	TargetID             string
+	RepositoryCommit     string
+	Masters              string
+	Nodes                string
 
 	User         string
 	SSHPassword  string
@@ -155,16 +157,18 @@ type Config struct {
 	SSHPort      uint16
 	RegistryPass string
 
-	CloudDomain          string
-	CloudPort            uint16
-	MaxPods              int
-	OpenEBSStorage       string
-	ContainerdStorage    string
-	PodCIDR              string
-	ServiceCIDR          string
-	ServiceNodePortRange string
-	CiliumVersion        string
-	CiliumMaskSize       string
+	CloudDomain            string
+	CloudPort              uint16
+	MaxPods                int
+	OpenEBSStorage         string
+	OpenEBSLVMVolumeGroup  string
+	OpenEBSLVMVolumeGroups string
+	ContainerdStorage      string
+	PodCIDR                string
+	ServiceCIDR            string
+	ServiceNodePortRange   string
+	CiliumVersion          string
+	CiliumMaskSize         string
 
 	CertPath    string
 	KeyPath     string
@@ -202,39 +206,41 @@ func (d *configDuration) UnmarshalJSON(data []byte) error {
 // distribution installer. Pointer fields distinguish omitted values from
 // explicit false, zero, and empty values.
 type ConfigFile struct {
-	Distribution         *string         `json:"distribution,omitempty" yaml:"distribution,omitempty"`
+	Distribution             *string          `json:"distribution,omitempty" yaml:"distribution,omitempty"`
 	DistributionManifestData *json.RawMessage `json:"distributionManifest,omitempty" yaml:"distributionManifest,omitempty"`
-	PackageMode          *string         `json:"packageMode,omitempty" yaml:"packageMode,omitempty"`
-	SourceRoot           *string         `json:"sourceRoot,omitempty" yaml:"sourceRoot,omitempty"`
-	BuildCache           *string         `json:"buildCache,omitempty" yaml:"buildCache,omitempty"`
-	StateDir             *string         `json:"stateDir,omitempty" yaml:"stateDir,omitempty"`
-	ClusterName          *string         `json:"cluster,omitempty" yaml:"cluster,omitempty"`
-	TargetID             *string         `json:"targetID,omitempty" yaml:"targetID,omitempty"`
-	Masters              *string         `json:"masters,omitempty" yaml:"masters,omitempty"`
-	Nodes                *string         `json:"nodes,omitempty" yaml:"nodes,omitempty"`
-	User                 *string         `json:"user,omitempty" yaml:"user,omitempty"`
-	SSHPassword          *string         `json:"sshPassword,omitempty" yaml:"sshPassword,omitempty"`
-	SSHKey               *string         `json:"sshKey,omitempty" yaml:"sshKey,omitempty"`
-	SSHKeyPasswd         *string         `json:"sshKeyPassphrase,omitempty" yaml:"sshKeyPassphrase,omitempty"`
-	SSHPort              *uint16         `json:"sshPort,omitempty" yaml:"sshPort,omitempty"`
-	RegistryPass         *string         `json:"registryPassword,omitempty" yaml:"registryPassword,omitempty"`
-	CloudDomain          *string         `json:"cloudDomain,omitempty" yaml:"cloudDomain,omitempty"`
-	CloudPort            *uint16         `json:"cloudPort,omitempty" yaml:"cloudPort,omitempty"`
-	MaxPods              *int            `json:"maxPods,omitempty" yaml:"maxPods,omitempty"`
-	OpenEBSStorage       *string         `json:"openebsStorage,omitempty" yaml:"openebsStorage,omitempty"`
-	ContainerdStorage    *string         `json:"containerdStorage,omitempty" yaml:"containerdStorage,omitempty"`
-	PodCIDR              *string         `json:"podCIDR,omitempty" yaml:"podCIDR,omitempty"`
-	ServiceCIDR          *string         `json:"serviceCIDR,omitempty" yaml:"serviceCIDR,omitempty"`
-	ServiceNodePortRange *string         `json:"serviceNodePortRange,omitempty" yaml:"serviceNodePortRange,omitempty"`
-	CiliumVersion        *string         `json:"ciliumVersion,omitempty" yaml:"ciliumVersion,omitempty"`
-	CiliumMaskSize       *string         `json:"ciliumMaskSize,omitempty" yaml:"ciliumMaskSize,omitempty"`
-	CertPath             *string         `json:"certPath,omitempty" yaml:"certPath,omitempty"`
-	KeyPath              *string         `json:"keyPath,omitempty" yaml:"keyPath,omitempty"`
-	EnableACME           *bool           `json:"enableACME,omitempty" yaml:"enableACME,omitempty"`
-	Proxy                *bool           `json:"proxy,omitempty" yaml:"proxy,omitempty"`
-	DryRun               *bool           `json:"dryRun,omitempty" yaml:"dryRun,omitempty"`
-	ConfigDir            *string         `json:"configDir,omitempty" yaml:"configDir,omitempty"`
-	WaitTimeout          *configDuration `json:"waitTimeout,omitempty" yaml:"waitTimeout,omitempty"`
+	PackageMode              *string          `json:"packageMode,omitempty" yaml:"packageMode,omitempty"`
+	SourceRoot               *string          `json:"sourceRoot,omitempty" yaml:"sourceRoot,omitempty"`
+	BuildCache               *string          `json:"buildCache,omitempty" yaml:"buildCache,omitempty"`
+	StateDir                 *string          `json:"stateDir,omitempty" yaml:"stateDir,omitempty"`
+	ClusterName              *string          `json:"cluster,omitempty" yaml:"cluster,omitempty"`
+	TargetID                 *string          `json:"targetID,omitempty" yaml:"targetID,omitempty"`
+	Masters                  *string          `json:"masters,omitempty" yaml:"masters,omitempty"`
+	Nodes                    *string          `json:"nodes,omitempty" yaml:"nodes,omitempty"`
+	User                     *string          `json:"user,omitempty" yaml:"user,omitempty"`
+	SSHPassword              *string          `json:"sshPassword,omitempty" yaml:"sshPassword,omitempty"`
+	SSHKey                   *string          `json:"sshKey,omitempty" yaml:"sshKey,omitempty"`
+	SSHKeyPasswd             *string          `json:"sshKeyPassphrase,omitempty" yaml:"sshKeyPassphrase,omitempty"`
+	SSHPort                  *uint16          `json:"sshPort,omitempty" yaml:"sshPort,omitempty"`
+	RegistryPass             *string          `json:"registryPassword,omitempty" yaml:"registryPassword,omitempty"`
+	CloudDomain              *string          `json:"cloudDomain,omitempty" yaml:"cloudDomain,omitempty"`
+	CloudPort                *uint16          `json:"cloudPort,omitempty" yaml:"cloudPort,omitempty"`
+	MaxPods                  *int             `json:"maxPods,omitempty" yaml:"maxPods,omitempty"`
+	OpenEBSStorage           *string          `json:"openebsStorage,omitempty" yaml:"openebsStorage,omitempty"`
+	OpenEBSLVMVolumeGroup    *string          `json:"openebsLvmVolumeGroup,omitempty" yaml:"openebsLvmVolumeGroup,omitempty"`
+	OpenEBSLVMVolumeGroups   *string          `json:"openebsLvmVolumeGroups,omitempty" yaml:"openebsLvmVolumeGroups,omitempty"`
+	ContainerdStorage        *string          `json:"containerdStorage,omitempty" yaml:"containerdStorage,omitempty"`
+	PodCIDR                  *string          `json:"podCIDR,omitempty" yaml:"podCIDR,omitempty"`
+	ServiceCIDR              *string          `json:"serviceCIDR,omitempty" yaml:"serviceCIDR,omitempty"`
+	ServiceNodePortRange     *string          `json:"serviceNodePortRange,omitempty" yaml:"serviceNodePortRange,omitempty"`
+	CiliumVersion            *string          `json:"ciliumVersion,omitempty" yaml:"ciliumVersion,omitempty"`
+	CiliumMaskSize           *string          `json:"ciliumMaskSize,omitempty" yaml:"ciliumMaskSize,omitempty"`
+	CertPath                 *string          `json:"certPath,omitempty" yaml:"certPath,omitempty"`
+	KeyPath                  *string          `json:"keyPath,omitempty" yaml:"keyPath,omitempty"`
+	EnableACME               *bool            `json:"enableACME,omitempty" yaml:"enableACME,omitempty"`
+	Proxy                    *bool            `json:"proxy,omitempty" yaml:"proxy,omitempty"`
+	DryRun                   *bool            `json:"dryRun,omitempty" yaml:"dryRun,omitempty"`
+	ConfigDir                *string          `json:"configDir,omitempty" yaml:"configDir,omitempty"`
+	WaitTimeout              *configDuration  `json:"waitTimeout,omitempty" yaml:"waitTimeout,omitempty"`
 }
 
 // LoadConfigFile reads a strict YAML configuration file. An empty path means
@@ -315,6 +321,8 @@ func (f ConfigFile) Apply(cfg *Config, overridden map[string]bool) map[string]bo
 	setUint16("cloudPort", f.CloudPort, &cfg.CloudPort)
 	setInt("maxPods", f.MaxPods, &cfg.MaxPods)
 	setString("openebsStorage", f.OpenEBSStorage, &cfg.OpenEBSStorage)
+	setString("openebsLvmVolumeGroup", f.OpenEBSLVMVolumeGroup, &cfg.OpenEBSLVMVolumeGroup)
+	setString("openebsLvmVolumeGroups", f.OpenEBSLVMVolumeGroups, &cfg.OpenEBSLVMVolumeGroups)
 	setString("containerdStorage", f.ContainerdStorage, &cfg.ContainerdStorage)
 	setString("podCIDR", f.PodCIDR, &cfg.PodCIDR)
 	setString("serviceCIDR", f.ServiceCIDR, &cfg.ServiceCIDR)
@@ -443,6 +451,8 @@ func ConfigFromEnv(lookup func(string) (string, bool)) Config {
 	setString("SEALOS_V2_REGISTRY_PASSWORD", &cfg.RegistryPass)
 	setString("SEALOS_V2_CLOUD_DOMAIN", &cfg.CloudDomain)
 	setString("SEALOS_V2_OPENEBS_STORAGE", &cfg.OpenEBSStorage)
+	setString("SEALOS_V2_OPENEBS_LVM_VG", &cfg.OpenEBSLVMVolumeGroup)
+	setString("SEALOS_V2_OPENEBS_LVM_VGS", &cfg.OpenEBSLVMVolumeGroups)
 	setString("SEALOS_V2_CONTAINERD_STORAGE", &cfg.ContainerdStorage)
 	setString("SEALOS_V2_POD_CIDR", &cfg.PodCIDR)
 	setString("SEALOS_V2_SERVICE_CIDR", &cfg.ServiceCIDR)
@@ -474,6 +484,9 @@ func (c Config) Validate() error {
 		return errors.New("cloud domain is required")
 	}
 	if err := validateServiceNodePortRange(c.ServiceNodePortRange); err != nil {
+		return err
+	}
+	if err := validateOpenEBSLVM(c.OpenEBSLVMVolumeGroup, c.OpenEBSLVMVolumeGroups); err != nil {
 		return err
 	}
 	if c.SSHPort == 0 {
@@ -927,10 +940,10 @@ func (i *Installer) Install(ctx context.Context, manifest *distribution.Manifest
 		return i.recordInstalledState(ctx, manifest)
 	}
 	images, buildPlans, err := ResolveImagesWithOptions(manifest, distribution.ResolveOptions{
-		Mode:        i.Config.PackageMode,
-		SourceRoot:  i.Config.SourceRoot,
+		Mode:          i.Config.PackageMode,
+		SourceRoot:    i.Config.SourceRoot,
 		BuildCacheDir: i.Config.BuildCache,
-		WorkDir:     workDir,
+		WorkDir:       workDir,
 	})
 	if err != nil {
 		return err
@@ -1177,10 +1190,10 @@ func containsString(values []string, value string) bool {
 
 func (i *Installer) installBootstrap(ctx context.Context, manifest *distribution.Manifest, workDir string) error {
 	resolved, err := distribution.ResolvePackages(manifest, distribution.ResolveOptions{
-		Mode:        i.Config.PackageMode,
-		SourceRoot:  i.Config.SourceRoot,
+		Mode:          i.Config.PackageMode,
+		SourceRoot:    i.Config.SourceRoot,
 		BuildCacheDir: i.Config.BuildCache,
-		WorkDir:     workDir,
+		WorkDir:       workDir,
 	})
 	if err != nil {
 		return err
@@ -1557,6 +1570,9 @@ func (i *Installer) installDistributionPackages(ctx context.Context, resolved []
 		if name == "sealos-oss" {
 			env["SEALOS_V2_SERVICE_NODEPORT_RANGE"] = i.Config.ServiceNodePortRange
 		}
+		if name == "openebs" {
+			maps.Copy(env, openebsPackageEnv(i.Config))
+		}
 		if err := i.runDistributionPackage(ctx, item.Image, env); err != nil {
 			return fmt.Errorf("install package %s: %w", item.Package.Ref(), err)
 		}
@@ -1647,6 +1663,7 @@ func (i *Installer) installDistributionPackages(ctx context.Context, resolved []
 func isCloudPackage(name string) bool {
 	return strings.HasPrefix(name, "sealos-cloud-")
 }
+
 // hashDirectory computes a deterministic SHA256 hash of a directory's contents.
 // It includes relative file paths (sorted) and their contents, ignoring file
 // metadata (permissions, timestamps) to produce reproducible cache keys.
@@ -1755,7 +1772,6 @@ func (i *Installer) cachedBuildCommand(ctx context.Context, plan distribution.Bu
 	}
 	return nil
 }
-
 
 func (i *Installer) run(ctx context.Context, command Command) error {
 	line := command.RedactedString()
@@ -2078,6 +2094,64 @@ func (i *Installer) packageImageWithEnvs(image string, env map[string]string) Co
 		appendArg("--env", key+"="+env[key])
 	}
 	return Command{Name: "sealos", Args: args}
+}
+
+// openebsPackageEnv selects the OpenEBS storage mode of the openebs package
+// image. Without a volume group the package installs the hostpath localpv
+// provisioner; with one it installs the LVM localpv driver instead.
+func openebsPackageEnv(cfg Config) map[string]string {
+	env := map[string]string{}
+	if vg := strings.TrimSpace(cfg.OpenEBSLVMVolumeGroup); vg != "" {
+		env["OPENEBS_LVM_VG_NAME"] = vg
+		if groups := strings.TrimSpace(cfg.OpenEBSLVMVolumeGroups); groups != "" {
+			env["OPENEBS_LVM_VOLUME_GROUPS"] = groups
+		}
+	}
+	return env
+}
+
+var (
+	openEBSLVMVolumeGroupPattern      = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.+-]*$`)
+	openEBSLVMStorageClassNamePattern = regexp.MustCompile(`^[a-z0-9]([-a-z0-9]*[a-z0-9])?$`)
+)
+
+// validateOpenEBSLVM mirrors the validators of the openebs package init hook
+// so invalid values fail before any node is touched.
+func validateOpenEBSLVM(volumeGroup, volumeGroups string) error {
+	volumeGroup = strings.TrimSpace(volumeGroup)
+	if volumeGroup != "" && !openEBSLVMVolumeGroupPattern.MatchString(volumeGroup) {
+		return fmt.Errorf("OpenEBS LVM volume group %q must start with a letter or digit and contain only letters, digits, '.', '_', '-', '+'", volumeGroup)
+	}
+	volumeGroups = strings.TrimSpace(volumeGroups)
+	if volumeGroups == "" {
+		return nil
+	}
+	if volumeGroup == "" {
+		return errors.New("OpenEBS LVM volume groups require an OpenEBS LVM volume group")
+	}
+	seen := map[string]bool{}
+	for _, entry := range strings.Split(volumeGroups, ",") {
+		className, vg, found := strings.Cut(entry, ":")
+		className, vg = strings.TrimSpace(className), strings.TrimSpace(vg)
+		if !found || className == "" || vg == "" {
+			return fmt.Errorf("OpenEBS LVM volume groups entry %q must look like <storageClassName>:<volumeGroup>", entry)
+		}
+		if !openEBSLVMStorageClassNamePattern.MatchString(className) {
+			return fmt.Errorf("OpenEBS LVM volume groups entry %q has an invalid StorageClass name", entry)
+		}
+		if !openEBSLVMVolumeGroupPattern.MatchString(vg) {
+			return fmt.Errorf("OpenEBS LVM volume groups entry %q has an invalid volume group name", entry)
+		}
+		switch className {
+		case "openebs-backup", "openebs-vg-lvm":
+			return fmt.Errorf("OpenEBS LVM volume groups cannot use the fixed StorageClass name %q", className)
+		}
+		if seen[className] {
+			return fmt.Errorf("OpenEBS LVM volume groups contain duplicate StorageClass name %q", className)
+		}
+		seen[className] = true
+	}
+	return nil
 }
 
 func validateServiceNodePortRange(value string) error {
