@@ -81,7 +81,7 @@ Add three invalidation levels:
 | Scope | Trigger | Action |
 |---|---|---|
 | Single package | `sealos repo cache clean kubernetes@v1.28.15` | Remove that package's build context and mark its source for re-checkout |
-| Single distribution | `sealos repo cache clean platform@v0.1.0` | Remove all packages referenced by the distribution |
+| Single distribution | `sealos repo cache clean platform@latest` | Remove all packages referenced by the distribution |
 | All | `sealos repo cache clean --all` | Full re-sync of repository cache and all build contexts |
 
 **Cache key for per-package build context:**

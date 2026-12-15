@@ -54,6 +54,22 @@ func TestValidateRejectsDuplicates(t *testing.T) {
 	require.Error(t, manifest.Validate())
 }
 
+func TestManifestValidateAllowsRollingVersion(t *testing.T) {
+	manifest := Manifest{
+		Name:    "platform",
+		Version: "latest",
+		Packages: []DistributionPackage{
+			{
+				Ref:       "base@v1.0.0",
+				Remote:    &Remote{Image: "ghcr.io/example/base:v1.0.0"},
+				DependsOn: []PackageDependency{},
+			},
+		},
+	}
+	require.NoError(t, manifest.Validate())
+	require.Equal(t, "platform@latest", manifest.Ref())
+}
+
 func TestResolvePackagesOrdersDependenciesStably(t *testing.T) {
 	packages := []Package{
 		{Name: "application", Version: "v1", DependsOn: []PackageDependency{{Slot: "kubernetes", Version: "v1"}}},

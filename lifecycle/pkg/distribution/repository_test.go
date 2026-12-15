@@ -49,7 +49,7 @@ func TestLoadDistributionFromYAMLRejectsInvalid(t *testing.T) {
 func TestLoadDistributionFromYAMLWithPackageRepo(t *testing.T) {
 	data := []byte(`
 name: platform
-version: v0.1.0
+version: latest
 packageRepo: https://github.com/dinoallo/sealos-package-repository.git
 packages:
   - ref: kubernetes@v1.28.15
@@ -77,23 +77,8 @@ func writeRepositoryFixture(t *testing.T) string {
 	write(filepath.Join(root, "packages", "app", "v1.0.0.yaml"), "name: app\nversion: v1.0.0\ndependsOn:\n  - slot: base\n    version: \">=v1 <v2\"\n")
 	write(filepath.Join(root, "packages", "app", "v1.1.0.yaml"), "name: app\nversion: v1.1.0\ndependsOn:\n  - slot: base\n    version: \">=v1 <v2\"\n")
 	write(filepath.Join(root, "packages", "extra", "v1.0.0.yaml"), "name: extra\nversion: v1.0.0\ndependsOn: []\n")
-	write(filepath.Join(root, "distributions", "platform", "v0.1.0.yaml"), `name: platform
-version: v0.1.0
-packageRepo: https://example.com/repo.git
-packages:
-  - ref: base@v1.0.0
-    remote:
-      image: ghcr.io/example/base:v1.0.0
-    dependsOn: []
-  - ref: app@v1.0.0
-    remote:
-      image: ghcr.io/example/app:v1.0.0
-    dependsOn:
-      - slot: base
-        version: ">=v1 <v2"
-`)
-	write(filepath.Join(root, "distributions", "platform", "v0.2.0.yaml"), `name: platform
-version: v0.2.0
+	write(filepath.Join(root, "distributions", "platform", "latest.yaml"), `name: platform
+version: latest
 packageRepo: https://example.com/repo.git
 packages:
   - ref: base@v1.0.0
@@ -130,16 +115,16 @@ func TestOpenRepositorySyncsLocalGitCheckout(t *testing.T) {
 
 	summaries, err := repo.List()
 	require.NoError(t, err)
-	require.Equal(t, []Summary{{Name: "platform", Version: "v0.1.0"}, {Name: "platform", Version: "v0.2.0"}}, summaries)
+	require.Equal(t, []Summary{{Name: "platform", Version: "latest"}}, summaries)
 
-	manifest, err := repo.Load("platform@v0.1.0")
+	manifest, err := repo.Load("platform@latest")
 	require.NoError(t, err)
 	require.Equal(t, repo.Root, manifest.PackageRepo)
-	require.Equal(t, "platform@v0.1.0", manifest.Ref())
+	require.Equal(t, "platform@latest", manifest.Ref())
 
-	images, err := repo.Resolve("platform@v0.1.0")
+	images, err := repo.Resolve("platform@latest")
 	require.NoError(t, err)
-	require.Equal(t, []string{"ghcr.io/example/base:v1.0.0", "ghcr.io/example/app:v1.0.0"}, images)
+	require.Equal(t, []string{"ghcr.io/example/base:v1.0.0", "ghcr.io/example/app:v1.1.0", "ghcr.io/example/extra:v1.0.0"}, images)
 
 	status, err := repo.Status()
 	require.NoError(t, err)
@@ -181,7 +166,7 @@ func TestLoadBundle(t *testing.T) {
 	require.NoError(t, os.MkdirAll(filepath.Join(root, "packages", "base"), 0o755))
 	require.NoError(t, os.WriteFile(filepath.Join(root, "packages", "base", "v1.0.0.yaml"), []byte("name: base\nversion: v1.0.0\ndependsOn: []\n"), 0o644))
 	require.NoError(t, os.WriteFile(filepath.Join(root, "distribution.yaml"), []byte(`name: platform
-version: v0.1.0
+version: latest
 packageRepo: packages
 packages:
   - ref: base@v1.0.0

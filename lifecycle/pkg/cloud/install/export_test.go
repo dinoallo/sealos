@@ -29,7 +29,7 @@ import (
 func TestExportBundle(t *testing.T) {
 	manifest := &distribution.Manifest{
 		Name:    "platform",
-		Version: "v0.1.0",
+		Version: "latest",
 		Packages: []distribution.DistributionPackage{{
 			Ref:       "base@v1.0.0",
 			Remote:    &distribution.Remote{Image: "ghcr.io/example/base:v1.0.0"},
@@ -54,7 +54,7 @@ func TestExportBundle(t *testing.T) {
 		Runner:   runner,
 		Stdout:   &stdout,
 	}))
-	require.Contains(t, stdout.String(), "exported platform@v0.1.0")
+	require.Contains(t, stdout.String(), "exported platform@latest")
 	require.Len(t, runner.commands, 2)
 	require.Contains(t, runner.commands[0], "pull")
 	require.Contains(t, runner.commands[0], "ghcr.io/example/base:v1.0.0")
