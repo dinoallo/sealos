@@ -137,9 +137,10 @@ func addDistributionInstallerFlags(cmd *cobra.Command, cfg *cloudinstall.Config,
 	flags.StringVar(&cfg.CloudDomain, "cloud-domain", cfg.CloudDomain, "cloud cluster domain")
 	flags.Uint16Var(&cfg.CloudPort, "cloud-port", cfg.CloudPort, "cloud cluster port")
 	flags.IntVar(&cfg.MaxPods, "max-pods", cfg.MaxPods, "maximum pods per node")
-	flags.StringVar(&cfg.OpenEBSStorage, "openebs-storage", cfg.OpenEBSStorage, "OpenEBS storage path")
+	flags.StringVar(&cfg.OpenEBSStorage, "openebs-storage", cfg.OpenEBSStorage, "OpenEBS hostpath storage base directory; empty keeps the package default")
 	flags.StringVar(&cfg.OpenEBSLVMVolumeGroup, "openebs-lvm-vg", cfg.OpenEBSLVMVolumeGroup, "OpenEBS LVM volume group; enables the OpenEBS LVM localpv driver instead of hostpath")
 	flags.StringVar(&cfg.OpenEBSLVMVolumeGroups, "openebs-lvm-volume-groups", cfg.OpenEBSLVMVolumeGroups, "extra OpenEBS LVM StorageClasses as class:vg,class:vg; requires --openebs-lvm-vg")
+	flags.BoolVar(&cfg.EnableOpenebsNFSCSI, "openebs-nfs-csi", cfg.EnableOpenebsNFSCSI, "install the OpenEBS csi-driver-nfs release for external NFS servers")
 	flags.StringVar(&cfg.ContainerdStorage, "containerd-storage", cfg.ContainerdStorage, "containerd storage path")
 	flags.StringVar(&cfg.PodCIDR, "pod-cidr", cfg.PodCIDR, "Kubernetes pod CIDR")
 	flags.StringVar(&cfg.ServiceCIDR, "service-cidr", cfg.ServiceCIDR, "Kubernetes service CIDR")
@@ -178,6 +179,7 @@ func distributionConfigOverrides(cmd *cobra.Command) map[string]bool {
 		"openebs-storage":           "openebsStorage",
 		"openebs-lvm-vg":            "openebsLvmVolumeGroup",
 		"openebs-lvm-volume-groups": "openebsLvmVolumeGroups",
+		"openebs-nfs-csi":           "enableOpenebsNFSCSI",
 		"containerd-storage":        "containerdStorage",
 		"pod-cidr":                  "podCIDR",
 		"service-cidr":              "serviceCIDR",

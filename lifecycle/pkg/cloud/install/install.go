@@ -163,6 +163,7 @@ type Config struct {
 	OpenEBSStorage         string
 	OpenEBSLVMVolumeGroup  string
 	OpenEBSLVMVolumeGroups string
+	EnableOpenebsNFSCSI    bool
 	ContainerdStorage      string
 	PodCIDR                string
 	ServiceCIDR            string
@@ -228,6 +229,7 @@ type ConfigFile struct {
 	OpenEBSStorage           *string          `json:"openebsStorage,omitempty" yaml:"openebsStorage,omitempty"`
 	OpenEBSLVMVolumeGroup    *string          `json:"openebsLvmVolumeGroup,omitempty" yaml:"openebsLvmVolumeGroup,omitempty"`
 	OpenEBSLVMVolumeGroups   *string          `json:"openebsLvmVolumeGroups,omitempty" yaml:"openebsLvmVolumeGroups,omitempty"`
+	EnableOpenebsNFSCSI      *bool            `json:"enableOpenebsNFSCSI,omitempty" yaml:"enableOpenebsNFSCSI,omitempty"`
 	ContainerdStorage        *string          `json:"containerdStorage,omitempty" yaml:"containerdStorage,omitempty"`
 	PodCIDR                  *string          `json:"podCIDR,omitempty" yaml:"podCIDR,omitempty"`
 	ServiceCIDR              *string          `json:"serviceCIDR,omitempty" yaml:"serviceCIDR,omitempty"`
@@ -323,6 +325,7 @@ func (f ConfigFile) Apply(cfg *Config, overridden map[string]bool) map[string]bo
 	setString("openebsStorage", f.OpenEBSStorage, &cfg.OpenEBSStorage)
 	setString("openebsLvmVolumeGroup", f.OpenEBSLVMVolumeGroup, &cfg.OpenEBSLVMVolumeGroup)
 	setString("openebsLvmVolumeGroups", f.OpenEBSLVMVolumeGroups, &cfg.OpenEBSLVMVolumeGroups)
+	setBool("enableOpenebsNFSCSI", f.EnableOpenebsNFSCSI, &cfg.EnableOpenebsNFSCSI)
 	setString("containerdStorage", f.ContainerdStorage, &cfg.ContainerdStorage)
 	setString("podCIDR", f.PodCIDR, &cfg.PodCIDR)
 	setString("serviceCIDR", f.ServiceCIDR, &cfg.ServiceCIDR)
@@ -376,7 +379,6 @@ func DefaultConfig() Config {
 		ClusterName:          "default",
 		CloudPort:            DefaultCloudPort,
 		MaxPods:              120,
-		OpenEBSStorage:       "/var/openebs",
 		ContainerdStorage:    "/var/lib/containerd",
 		PodCIDR:              "100.64.0.0/10",
 		ServiceCIDR:          "10.96.0.0/22",
@@ -453,6 +455,7 @@ func ConfigFromEnv(lookup func(string) (string, bool)) Config {
 	setString("SEALOS_V2_OPENEBS_STORAGE", &cfg.OpenEBSStorage)
 	setString("SEALOS_V2_OPENEBS_LVM_VG", &cfg.OpenEBSLVMVolumeGroup)
 	setString("SEALOS_V2_OPENEBS_LVM_VGS", &cfg.OpenEBSLVMVolumeGroups)
+	setBool("SEALOS_V2_OPENEBS_NFS_CSI", &cfg.EnableOpenebsNFSCSI)
 	setString("SEALOS_V2_CONTAINERD_STORAGE", &cfg.ContainerdStorage)
 	setString("SEALOS_V2_POD_CIDR", &cfg.PodCIDR)
 	setString("SEALOS_V2_SERVICE_CIDR", &cfg.ServiceCIDR)
@@ -488,6 +491,9 @@ func (c Config) Validate() error {
 	}
 	if err := validateOpenEBSLVM(c.OpenEBSLVMVolumeGroup, c.OpenEBSLVMVolumeGroups); err != nil {
 		return err
+	}
+	if prefix := strings.TrimSpace(c.OpenEBSStorage); prefix != "" && !openEBSStoragePrefixPattern.MatchString(prefix) {
+		return fmt.Errorf("OpenEBS storage path %q must be an absolute path made of letters, digits, '.', '_', '-' and '/'", prefix)
 	}
 	if c.SSHPort == 0 {
 		return errors.New("ssh port must be greater than zero")
@@ -1030,7 +1036,7 @@ func (i *Installer) Install(ctx context.Context, manifest *distribution.Manifest
 	}
 	for _, command := range []Command{
 		i.runImage(images.CertManager),
-		i.imageWithEnv(images.OpenEBS, "OPENEBS_STORAGE_PREFIX", i.Config.OpenEBSStorage),
+		i.imageWithEnv(images.OpenEBS, "OPENEBS_STORAGE_PREFIX", i.cloudOpenEBSStoragePrefix()),
 		i.runImage(images.MetricsServer),
 		i.runImage(images.Cockroach),
 		i.runImage(images.VictoriaMetricsKubernetesStack),
@@ -2096,11 +2102,29 @@ func (i *Installer) packageImageWithEnvs(image string, env map[string]string) Co
 	return Command{Name: "sealos", Args: args}
 }
 
-// openebsPackageEnv selects the OpenEBS storage mode of the openebs package
+// cloudOpenEBSStorage is the hostpath base directory the Sealos Cloud
+// bootstrap has always passed to the openebs image.
+const cloudOpenEBSStorage = "/var/openebs"
+
+// cloudOpenEBSStoragePrefix keeps the Sealos Cloud bootstrap at its historical
+// hostpath base directory when openebsStorage is not set.
+func (i *Installer) cloudOpenEBSStoragePrefix() string {
+	if prefix := strings.TrimSpace(i.Config.OpenEBSStorage); prefix != "" {
+		return prefix
+	}
+	return cloudOpenEBSStorage
+}
+
+// openebsPackageEnv selects the storage mode and layout of the openebs package
 // image. Without a volume group the package installs the hostpath localpv
-// provisioner; with one it installs the LVM localpv driver instead.
+// provisioner; with one it installs the LVM localpv driver instead. An empty
+// OpenEBSStorage leaves the hostpath base directory to the package default,
+// and the NFS CSI driver is only installed on request.
 func openebsPackageEnv(cfg Config) map[string]string {
-	env := map[string]string{}
+	env := map[string]string{"OPENEBS_NFS_CSI": strconv.FormatBool(cfg.EnableOpenebsNFSCSI)}
+	if prefix := strings.TrimSpace(cfg.OpenEBSStorage); prefix != "" {
+		env["OPENEBS_STORAGE_PREFIX"] = prefix
+	}
 	if vg := strings.TrimSpace(cfg.OpenEBSLVMVolumeGroup); vg != "" {
 		env["OPENEBS_LVM_VG_NAME"] = vg
 		if groups := strings.TrimSpace(cfg.OpenEBSLVMVolumeGroups); groups != "" {
@@ -2113,6 +2137,7 @@ func openebsPackageEnv(cfg Config) map[string]string {
 var (
 	openEBSLVMVolumeGroupPattern      = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.+-]*$`)
 	openEBSLVMStorageClassNamePattern = regexp.MustCompile(`^[a-z0-9]([-a-z0-9]*[a-z0-9])?$`)
+	openEBSStoragePrefixPattern       = regexp.MustCompile(`^/[A-Za-z0-9._/-]+$`)
 )
 
 // validateOpenEBSLVM mirrors the validators of the openebs package init hook

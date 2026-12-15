@@ -149,7 +149,7 @@ func TestRecordInstalledState(t *testing.T) {
 		Name:    "cloud",
 		Version: "v1.0.0",
 		Packages: []distribution.DistributionPackage{
-				{Ref: "demo@v1.0.0", Remote: &distribution.Remote{Image: "ghcr.io/example/demo:v1.0.0"}},		},
+			{Ref: "demo@v1.0.0", Remote: &distribution.Remote{Image: "ghcr.io/example/demo:v1.0.0"}}},
 	}
 	require.NoError(t, installer.recordInstalledState(context.Background(), manifest))
 	store, err := distribution.NewStateStore(cfg.StateDir, cfg.ClusterName)
@@ -163,8 +163,8 @@ func TestRecordInstalledState(t *testing.T) {
 
 func TestInstalledPackagesPersistsResolvedDependencyRefs(t *testing.T) {
 	manifest := &distribution.Manifest{
-		Name:    "cloud",
-		Version: "v1.0.0",
+		Name:        "cloud",
+		Version:     "v1.0.0",
 		PackageRepo: "testdata/fake-repo",
 		Packages: []distribution.DistributionPackage{
 			{Ref: "demo@v1.0.0", Remote: &distribution.Remote{Image: "ghcr.io/example/demo:v1.0.0"}},
@@ -182,7 +182,7 @@ func TestResolveInstalledPackagesSelectsOneCiliumCandidate(t *testing.T) {
 		Name:    "cloud-pro",
 		Version: "v1",
 		Packages: []distribution.DistributionPackage{
-				{Ref: "cilium@v1", Remote: &distribution.Remote{Image: "ghcr.io/example/cilium:v1"}},				{Ref: "cilium@v2", Remote: &distribution.Remote{Image: "ghcr.io/example/cilium:v2"}},				{Ref: "kubernetes@v1", Remote: &distribution.Remote{Image: "ghcr.io/example/kubernetes:v1"}},		},
+			{Ref: "cilium@v1", Remote: &distribution.Remote{Image: "ghcr.io/example/cilium:v1"}}, {Ref: "cilium@v2", Remote: &distribution.Remote{Image: "ghcr.io/example/cilium:v2"}}, {Ref: "kubernetes@v1", Remote: &distribution.Remote{Image: "ghcr.io/example/kubernetes:v1"}}},
 	}
 	resolved, err := ResolveInstalledPackages(manifest, distribution.ResolveOptions{Mode: distribution.ResolveRemote}, "v2")
 	require.NoError(t, err)
@@ -357,14 +357,29 @@ func TestResetContinuesAfterPackageCleanupFailure(t *testing.T) {
 
 func TestOpenEBSPackageEnvFollowsConfig(t *testing.T) {
 	base := DefaultConfig()
-	base.OpenEBSStorage = "/var/openebs"
+	require.Empty(t, base.OpenEBSStorage, "the package default applies when openebsStorage is unset")
+	require.False(t, base.EnableOpenebsNFSCSI)
 
-	require.Empty(t, openebsPackageEnv(base), "hostpath mode passes no LVM variables")
+	// Hostpath mode: the NFS CSI driver is opt-in and nothing else is passed.
+	require.Equal(t, map[string]string{"OPENEBS_NFS_CSI": "false"}, openebsPackageEnv(base))
+	require.Equal(t, map[string]string{"OPENEBS_NFS_CSI": "false"}, incrementalPackageEnv(base, "openebs"))
+
+	// An explicit storage path is honoured by both package paths.
+	hostpath := base
+	hostpath.OpenEBSStorage = "/var/openebs"
+	require.Equal(t, map[string]string{
+		"OPENEBS_NFS_CSI":        "false",
+		"OPENEBS_STORAGE_PREFIX": "/var/openebs",
+	}, incrementalPackageEnv(hostpath, "openebs"))
+
+	nfs := base
+	nfs.EnableOpenebsNFSCSI = true
+	require.Equal(t, map[string]string{"OPENEBS_NFS_CSI": "true"}, openebsPackageEnv(nfs))
 
 	lvm := base
 	lvm.OpenEBSLVMVolumeGroup = "vg_k8s"
-	require.Equal(t, map[string]string{"OPENEBS_LVM_VG_NAME": "vg_k8s"}, openebsPackageEnv(lvm))
-	require.Equal(t, map[string]string{"OPENEBS_LVM_VG_NAME": "vg_k8s"}, incrementalPackageEnv(lvm, "openebs"))
+	require.Equal(t, map[string]string{"OPENEBS_LVM_VG_NAME": "vg_k8s", "OPENEBS_NFS_CSI": "false"}, openebsPackageEnv(lvm))
+	require.Equal(t, map[string]string{"OPENEBS_LVM_VG_NAME": "vg_k8s", "OPENEBS_NFS_CSI": "false"}, incrementalPackageEnv(lvm, "openebs"))
 	require.NotContains(t, incrementalPackageEnv(lvm, "openebs"), "OPENEBS_STORAGE_PREFIX")
 
 	extra := lvm
@@ -372,13 +387,14 @@ func TestOpenEBSPackageEnvFollowsConfig(t *testing.T) {
 	require.Equal(t, map[string]string{
 		"OPENEBS_LVM_VG_NAME":       "vg_k8s",
 		"OPENEBS_LVM_VOLUME_GROUPS": "fast:vg_fast,slow:vg_slow",
+		"OPENEBS_NFS_CSI":           "false",
 	}, incrementalPackageEnv(extra, "openebs"))
 
 	// Extra classes without a volume group are rejected by validation, and the
 	// env helper must never forward them on their own.
 	orphan := base
 	orphan.OpenEBSLVMVolumeGroups = "fast:vg_fast"
-	require.Empty(t, openebsPackageEnv(orphan))
+	require.Equal(t, map[string]string{"OPENEBS_NFS_CSI": "false"}, openebsPackageEnv(orphan))
 }
 
 func TestInstallDistributionPackagesPassesOpenEBSLVMEnv(t *testing.T) {
@@ -396,8 +412,48 @@ func TestInstallDistributionPackagesPassesOpenEBSLVMEnv(t *testing.T) {
 	require.Len(t, runner.commands, 3)
 	require.Contains(t, runner.commands[1], "sealos run --package --force ghcr.io/example/openebs:v3.10.0")
 	require.Contains(t, runner.commands[1], "--env OPENEBS_LVM_VG_NAME=vg_k8s")
+	require.Contains(t, runner.commands[1], "--env OPENEBS_NFS_CSI=false")
 	require.NotContains(t, runner.commands[1], "OPENEBS_LVM_VOLUME_GROUPS")
 	require.NotContains(t, runner.commands[1], "OPENEBS_STORAGE_PREFIX")
+}
+
+func TestInstallDistributionPackagesPassesOpenEBSStorageAndNFSCSI(t *testing.T) {
+	runner := &recordingRunner{inspect: `{"OCIv1":{"Config":{"Labels":{"init":"bash opt/sealos/package-init.sh"}}}}`}
+	cfg := DefaultConfig()
+	cfg.Masters = "192.0.2.10"
+	cfg.User = "root"
+	cfg.OpenEBSStorage = "/data/openebs-e2e"
+	cfg.EnableOpenebsNFSCSI = true
+	installer := Installer{Config: cfg, Runner: runner, Stdout: io.Discard}
+
+	require.NoError(t, installer.installDistributionPackages(context.Background(), []distribution.ResolvedPackage{{
+		Package: distribution.Package{Name: "openebs", Version: "v3.10.0"},
+		Image:   "ghcr.io/example/openebs:v3.10.0",
+	}}, nil))
+	require.Len(t, runner.commands, 3)
+	require.Contains(t, runner.commands[1], "sealos run --package --force ghcr.io/example/openebs:v3.10.0")
+	require.Contains(t, runner.commands[1], "--env OPENEBS_STORAGE_PREFIX=/data/openebs-e2e")
+	require.Contains(t, runner.commands[1], "--env OPENEBS_NFS_CSI=true")
+	require.NotContains(t, runner.commands[1], "OPENEBS_LVM_VG_NAME")
+}
+
+func TestCloudOpenEBSStoragePrefixKeepsSealosCloudDefault(t *testing.T) {
+	require.Empty(t, DefaultConfig().OpenEBSStorage)
+	require.Equal(t, "/var/openebs", (&Installer{Config: DefaultConfig()}).cloudOpenEBSStoragePrefix())
+	require.Equal(t, "/data/openebs", (&Installer{Config: Config{OpenEBSStorage: "/data/openebs"}}).cloudOpenEBSStoragePrefix())
+}
+
+func TestValidateOpenEBSStoragePath(t *testing.T) {
+	cfg := DefaultConfig()
+	cfg.Masters = "192.0.2.10"
+	cfg.CloudDomain = "cloud.example.com"
+	require.NoError(t, cfg.Validate())
+	cfg.OpenEBSStorage = "/data/openebs/e2e-1"
+	require.NoError(t, cfg.Validate())
+	cfg.OpenEBSStorage = "data/openebs"
+	require.ErrorContains(t, cfg.Validate(), "OpenEBS storage path \"data/openebs\" must be an absolute path")
+	cfg.OpenEBSStorage = "/data/open ebs"
+	require.ErrorContains(t, cfg.Validate(), "must be an absolute path")
 }
 
 func TestValidateOpenEBSLVM(t *testing.T) {
