@@ -76,8 +76,8 @@ func (i *Installer) InstallIncrementalPackage(ctx context.Context, item distribu
 	if i.Config.Proxy && i.Config.PackageMode == distribution.ResolveRemote && strings.HasPrefix(image, "ghcr.io/") {
 		image = "ghcr.dockerproxy.net/" + strings.TrimPrefix(image, "ghcr.io/")
 	}
-	command := i.incrementalPackageCommand(item.Package.Name, image)
-	if err := i.runPackage(ctx, command); err != nil {
+	env := incrementalPackageEnv(i.Config, item.Package.Name)
+	if err := i.runDistributionPackage(ctx, image, env); err != nil {
 		return err
 	}
 	if item.Package.Name == "sealos-oss" {
@@ -88,19 +88,38 @@ func (i *Installer) InstallIncrementalPackage(ctx context.Context, item distribu
 	return nil
 }
 
-func (i *Installer) incrementalPackageCommand(name, image string) Command {
+// runDistributionPackage runs one add-on package image. Images that declare
+// the package init label run through the package lifecycle: a plain
+// `sealos run` only executes the image CMD and never reaches the init hook.
+func (i *Installer) runDistributionPackage(ctx context.Context, image string, env map[string]string) error {
+	if err := i.pullImage(ctx, image, ""); err != nil {
+		return err
+	}
+	packageImage, err := i.imageHasPackageInit(ctx, image)
+	if err != nil {
+		return err
+	}
+	if packageImage {
+		return i.runPulledPackage(ctx, i.packageImageWithEnvs(image, env))
+	}
+	return i.runPulledPackage(ctx, i.imageWithEnvs(image, env))
+}
+
+// incrementalPackageEnv returns the environment the standalone package
+// installer passes to a package image.
+func incrementalPackageEnv(cfg Config, name string) map[string]string {
 	switch name {
 	case "openebs":
-		return i.imageWithEnv(image, "OPENEBS_STORAGE_PREFIX", i.Config.OpenEBSStorage)
+		return openebsPackageEnv(cfg)
 	case "higress":
-		return i.imageWithEnvs(image, map[string]string{
-			"SEALOS_CLOUD_PORT":   strconv.Itoa(int(i.Config.CloudPort)),
-			"SEALOS_CLOUD_DOMAIN": i.Config.CloudDomain,
-		})
+		return map[string]string{
+			"SEALOS_CLOUD_PORT":   strconv.Itoa(int(cfg.CloudPort)),
+			"SEALOS_CLOUD_DOMAIN": cfg.CloudDomain,
+		}
 	case "sealos-oss":
-		return i.imageWithEnv(image, "SEALOS_V2_SERVICE_NODEPORT_RANGE", i.Config.ServiceNodePortRange)
+		return map[string]string{"SEALOS_V2_SERVICE_NODEPORT_RANGE": cfg.ServiceNodePortRange}
 	default:
-		return i.runImage(image)
+		return nil
 	}
 }
 
@@ -121,6 +140,10 @@ func (i *Installer) recordInstalledState(ctx context.Context, manifest *distribu
 		return err
 	}
 	defer unlock()
+	previous, err := recordedPackages(store)
+	if err != nil {
+		return err
+	}
 	for index := range packages {
 		if artifact, ok := i.cleanupArtifactForImage(packages[index].Image); ok {
 			relative, err := store.SaveCleanupArtifact(packages[index].Ref(), artifact.Script)
@@ -128,6 +151,12 @@ func (i *Installer) recordInstalledState(ctx context.Context, manifest *distribu
 				return fmt.Errorf("save cleanup hook for %s: %w", packages[index].Ref(), err)
 			}
 			packages[index].Cleanup = &distribution.CleanupHook{Path: artifact.Path, Artifact: relative}
+			continue
+		}
+		// An unchanged package whose init was skipped did not get its hook
+		// captured again; keep the hook recorded by its original installation.
+		if prior, ok := previous[packages[index].Name]; ok && prior.Cleanup != nil && satisfiesPackage(prior, packages[index]) {
+			packages[index].Cleanup = &distribution.CleanupHook{Path: prior.Cleanup.Path, Artifact: prior.Cleanup.Artifact}
 		}
 	}
 	state := &distribution.State{
@@ -167,6 +196,37 @@ func (i *Installer) InstalledPackage(item distribution.ResolvedPackage, mode dis
 	}
 	installed.Cleanup = &distribution.CleanupHook{Path: artifact.Path, Artifact: relative}
 	return installed, nil
+}
+
+// satisfiesPackage reports whether a recorded package already reflects the
+// desired manifest and was not cleaned up by a reset.
+func satisfiesPackage(recorded, desired distribution.InstalledPackage) bool {
+	return recorded.Fingerprint == desired.Fingerprint && !recorded.CleanupDone
+}
+
+// installedPackages returns the packages recorded for this target, keyed by
+// package name. A target without state is a fresh installation.
+func (i *Installer) installedPackages() (map[string]distribution.InstalledPackage, error) {
+	store, err := i.stateStore()
+	if err != nil {
+		return nil, err
+	}
+	return recordedPackages(store)
+}
+
+func recordedPackages(store *distribution.StateStore) (map[string]distribution.InstalledPackage, error) {
+	state, err := store.Load()
+	if errors.Is(err, distribution.ErrPackageStateNotFound) {
+		return map[string]distribution.InstalledPackage{}, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("load package state: %w", err)
+	}
+	packages := make(map[string]distribution.InstalledPackage, len(state.Packages))
+	for _, pkg := range state.Packages {
+		packages[pkg.Name] = pkg
+	}
+	return packages, nil
 }
 
 func (i *Installer) stateStore() (*distribution.StateStore, error) {

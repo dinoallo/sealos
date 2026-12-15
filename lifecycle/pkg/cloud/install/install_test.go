@@ -233,6 +233,24 @@ func TestConfigFromEnv(t *testing.T) {
 	require.Equal(t, "v1.17.17", cfg.CiliumVersion)
 }
 
+func TestConfigFromEnvOpenEBSLVM(t *testing.T) {
+	values := map[string]string{
+		"SEALOS_V2_OPENEBS_LVM_VG":  "vg_k8s",
+		"SEALOS_V2_OPENEBS_LVM_VGS": "fast:vg_fast",
+		"SEALOS_V2_OPENEBS_NFS_CSI": "true",
+	}
+	cfg := ConfigFromEnv(func(key string) (string, bool) {
+		value, ok := values[key]
+		return value, ok
+	})
+	require.Equal(t, "vg_k8s", cfg.OpenEBSLVMVolumeGroup)
+	require.Equal(t, "fast:vg_fast", cfg.OpenEBSLVMVolumeGroups)
+	require.True(t, cfg.EnableOpenebsNFSCSI)
+	require.Empty(t, DefaultConfig().OpenEBSLVMVolumeGroup)
+	require.Empty(t, DefaultConfig().OpenEBSLVMVolumeGroups)
+	require.False(t, DefaultConfig().EnableOpenebsNFSCSI)
+}
+
 func TestLoadConfigFileAndApply(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "install.yaml")
 	require.NoError(t, os.WriteFile(path, []byte(`
@@ -246,6 +264,9 @@ dryRun: false
 maxPods: 200
 waitTimeout: 45m
 targetID: target-prod
+openebsLvmVolumeGroup: vg_k8s
+openebsLvmVolumeGroups: fast:vg_fast,slow:vg_slow
+enableOpenebsNFSCSI: true
 `), 0o600))
 
 	fileConfig, err := LoadConfigFile(path)
@@ -266,6 +287,12 @@ targetID: target-prod
 	require.Equal(t, 200, cfg.MaxPods)
 	require.Equal(t, 45*time.Minute, cfg.WaitTimeout)
 	require.Equal(t, "target-prod", cfg.TargetID)
+	require.Equal(t, "vg_k8s", cfg.OpenEBSLVMVolumeGroup)
+	require.Equal(t, "fast:vg_fast,slow:vg_slow", cfg.OpenEBSLVMVolumeGroups)
+	require.True(t, provided["openebsLvmVolumeGroup"])
+	require.True(t, provided["openebsLvmVolumeGroups"])
+	require.True(t, cfg.EnableOpenebsNFSCSI)
+	require.True(t, provided["enableOpenebsNFSCSI"])
 	require.True(t, provided["cloudDomain"])
 	require.True(t, provided["enableACME"])
 
@@ -319,6 +346,22 @@ func TestDryRunDoesNotWaitForKubernetes(t *testing.T) {
 	installer := Installer{Config: cfg, Runner: noopRunner{}, Stdout: &output}
 	require.NoError(t, installer.Install(context.Background(), testCloudManifest()))
 	require.Contains(t, output.String(), "sealos run --force ghcr.io/labring/sealos/sealos-certs:v0.1.0")
+	// The Sealos Cloud bootstrap keeps its historical hostpath base directory
+	// when openebsStorage is unset.
+	require.Contains(t, output.String(), "--env OPENEBS_STORAGE_PREFIX=/var/openebs")
+}
+
+func TestCloudBootstrapPassesConfiguredOpenEBSStorage(t *testing.T) {
+	cfg := DefaultConfig()
+	cfg.Masters = "192.0.2.10:22"
+	cfg.CloudDomain = "cloud.example.com"
+	cfg.DryRun = true
+	cfg.OpenEBSStorage = "/data/openebs"
+	var output bytes.Buffer
+	installer := Installer{Config: cfg, Runner: noopRunner{}, Stdout: &output}
+	require.NoError(t, installer.Install(context.Background(), testCloudManifest()))
+	require.Contains(t, output.String(), "--env OPENEBS_STORAGE_PREFIX=/data/openebs")
+	require.NotContains(t, output.String(), "OPENEBS_STORAGE_PREFIX=/var/openebs")
 }
 
 func TestNodesReadyRequiresAtLeastOneReadyNode(t *testing.T) {

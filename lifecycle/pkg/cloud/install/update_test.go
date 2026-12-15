@@ -53,6 +53,34 @@ func TestInstallIncrementalPackageRunsStandaloneImage(t *testing.T) {
 	}, runner.commands)
 }
 
+func TestRunDistributionPackageUsesPackageLifecycleForInitImages(t *testing.T) {
+	runner := &recordingRunner{inspect: `{"OCIv1":{"Config":{"Labels":{"init":"bash opt/sealos/package-init.sh"}}}}`}
+	cfg := DefaultConfig()
+	cfg.Masters = "192.0.2.10"
+	cfg.User = "root"
+	installer := Installer{Config: cfg, Runner: runner, Stdout: io.Discard}
+
+	require.NoError(t, installer.runDistributionPackage(context.Background(), "ghcr.io/example/demo:v1", map[string]string{"DEMO": "on"}))
+	require.Len(t, runner.commands, 3)
+	require.Equal(t, "sealos pull -q ghcr.io/example/demo:v1", runner.commands[0])
+	require.Contains(t, runner.commands[1], "sealos run --package --force ghcr.io/example/demo:v1")
+	require.Contains(t, runner.commands[1], "--env DEMO=on")
+	require.Equal(t, "sealos rmi --force ghcr.io/example/demo:v1", runner.commands[2])
+}
+
+func TestRunDistributionPackageRunsImageCommandWithoutInitLabel(t *testing.T) {
+	runner := &recordingRunner{inspect: `{"OCIv1":{"Config":{"Labels":{}}}}`}
+	cfg := DefaultConfig()
+	cfg.Masters = "192.0.2.10"
+	cfg.User = "root"
+	installer := Installer{Config: cfg, Runner: runner, Stdout: io.Discard}
+
+	require.NoError(t, installer.runDistributionPackage(context.Background(), "ghcr.io/example/demo:v1", nil))
+	require.Len(t, runner.commands, 3)
+	require.Contains(t, runner.commands[1], "sealos run --force ghcr.io/example/demo:v1")
+	require.NotContains(t, runner.commands[1], "--package")
+}
+
 func TestClusterNameIsPassedToPackageCommands(t *testing.T) {
 	cfg := DefaultConfig()
 	cfg.ClusterName = "prod"
@@ -179,6 +207,7 @@ func TestInstallPackageDependenciesUsesDeclaredOrder(t *testing.T) {
 	cfg := DefaultConfig()
 	cfg.Masters = "192.0.2.10"
 	cfg.User = "root"
+	cfg.StateDir = t.TempDir()
 	installer := Installer{Config: cfg, Runner: runner, Stdout: io.Discard}
 	resolved := []distribution.ResolvedPackage{
 		{Package: distribution.Package{Name: "containerd", Version: "v1"}, Image: "ghcr.io/example/containerd:v1"},
@@ -193,6 +222,103 @@ func TestInstallPackageDependenciesUsesDeclaredOrder(t *testing.T) {
 	require.Contains(t, runner.commands[1], "sealos run --package --force ghcr.io/example/containerd:v1")
 	require.Contains(t, runner.commands[1], "--masters 192.0.2.10")
 	require.Equal(t, "sealos rmi --force ghcr.io/example/containerd:v1", runner.commands[2])
+}
+
+func TestInstallPackageDependenciesSkipsUnchangedInstalledPackages(t *testing.T) {
+	runner := &recordingRunner{}
+	cfg := DefaultConfig()
+	cfg.Masters = "192.0.2.10"
+	cfg.User = "root"
+	cfg.StateDir = t.TempDir()
+	installer := Installer{Config: cfg, Runner: runner, Stdout: io.Discard}
+	containerd := distribution.Package{Name: "containerd", Version: "v1"}
+	registry := distribution.Package{Name: "registry", Version: "v1"}
+	resolved := []distribution.ResolvedPackage{
+		{Package: containerd, Image: "ghcr.io/example/containerd:v1"},
+		{Package: registry, Image: "ghcr.io/example/registry:v1"},
+		{Package: distribution.Package{Name: "kubernetes", Version: "v1"}, Image: "ghcr.io/example/kubernetes:v1", Dependencies: []string{"containerd@v1", "registry@v1"}},
+	}
+	store, err := distribution.NewStateStore(cfg.StateDir, cfg.ClusterName)
+	require.NoError(t, err)
+	require.NoError(t, store.Save(&distribution.State{Packages: []distribution.InstalledPackage{
+		distribution.NewInstalledPackage(containerd, "ghcr.io/example/containerd:v1", distribution.ResolveRemote, distribution.PackageStatusInstalled),
+	}}))
+
+	installed, err := installer.installPackageDependencies(context.Background(), resolved, "kubernetes")
+	require.NoError(t, err)
+	require.Equal(t, map[string]bool{"containerd@v1": true, "registry@v1": true}, installed)
+	require.Len(t, runner.commands, 3)
+	require.Equal(t, "sealos pull -q ghcr.io/example/registry:v1", runner.commands[0])
+	require.Contains(t, runner.commands[1], "sealos run --package --force ghcr.io/example/registry:v1")
+	require.Equal(t, "sealos rmi --force ghcr.io/example/registry:v1", runner.commands[2])
+}
+
+func TestInstallPackageDependenciesRerunsChangedOrCleanedPackages(t *testing.T) {
+	cases := map[string]func(*distribution.InstalledPackage){
+		"changed fingerprint": func(pkg *distribution.InstalledPackage) { pkg.Fingerprint = "sha256:other" },
+		"cleaned by reset":    func(pkg *distribution.InstalledPackage) { pkg.CleanupDone = true },
+	}
+	for name, mutate := range cases {
+		t.Run(name, func(t *testing.T) {
+			runner := &recordingRunner{}
+			cfg := DefaultConfig()
+			cfg.Masters = "192.0.2.10"
+			cfg.User = "root"
+			cfg.StateDir = t.TempDir()
+			installer := Installer{Config: cfg, Runner: runner, Stdout: io.Discard}
+			containerd := distribution.Package{Name: "containerd", Version: "v1"}
+			resolved := []distribution.ResolvedPackage{
+				{Package: containerd, Image: "ghcr.io/example/containerd:v1"},
+				{Package: distribution.Package{Name: "kubernetes", Version: "v1"}, Image: "ghcr.io/example/kubernetes:v1", Dependencies: []string{"containerd@v1"}},
+			}
+			store, err := distribution.NewStateStore(cfg.StateDir, cfg.ClusterName)
+			require.NoError(t, err)
+			artifact, err := store.SaveCleanupArtifact("containerd@v1", []byte("#!/bin/sh\ntrue\n"))
+			require.NoError(t, err)
+			recorded := distribution.NewInstalledPackage(containerd, "ghcr.io/example/containerd:v1", distribution.ResolveRemote, distribution.PackageStatusInstalled)
+			recorded.Cleanup = &distribution.CleanupHook{Path: "/opt/package-clean.sh", Artifact: artifact}
+			mutate(&recorded)
+			require.NoError(t, store.Save(&distribution.State{Packages: []distribution.InstalledPackage{recorded}}))
+
+			installed, err := installer.installPackageDependencies(context.Background(), resolved, "kubernetes")
+			require.NoError(t, err)
+			require.Equal(t, map[string]bool{"containerd@v1": true}, installed)
+			require.Len(t, runner.commands, 3)
+			require.Contains(t, runner.commands[1], "sealos run --package --force ghcr.io/example/containerd:v1")
+		})
+	}
+}
+
+func TestRecordInstalledStateKeepsCleanupHookOfUnchangedPackage(t *testing.T) {
+	cfg := DefaultConfig()
+	cfg.Masters = "192.0.2.10"
+	cfg.CloudDomain = "cloud.example.com"
+	cfg.ClusterName = "prod"
+	cfg.StateDir = t.TempDir()
+	manifest := &distribution.Manifest{
+		Name:    "cloud",
+		Version: "v1.0.0",
+		Packages: []distribution.DistributionPackage{
+			{Ref: "demo@v1.0.0", Remote: &distribution.Remote{Image: "ghcr.io/example/demo:v1.0.0"}},
+		},
+	}
+	installed, err := InstalledPackages(manifest, distribution.ResolveRemote, "")
+	require.NoError(t, err)
+	store, err := distribution.NewStateStore(cfg.StateDir, cfg.ClusterName)
+	require.NoError(t, err)
+	artifact, err := store.SaveCleanupArtifact("demo@v1.0.0", []byte("#!/bin/sh\ntrue\n"))
+	require.NoError(t, err)
+	recorded := installed[0]
+	recorded.Cleanup = &distribution.CleanupHook{Path: "/opt/package-clean.sh", Artifact: artifact}
+	require.NoError(t, store.Save(&distribution.State{Distribution: "cloud@v0.9.0", Packages: []distribution.InstalledPackage{recorded}}))
+
+	installer := Installer{Config: cfg}
+	require.NoError(t, installer.recordInstalledState(context.Background(), manifest))
+	state, err := store.Load()
+	require.NoError(t, err)
+	require.Equal(t, "cloud@v1.0.0", state.Distribution)
+	require.Equal(t, recorded.Cleanup, state.Packages[0].Cleanup)
+	require.False(t, state.Packages[0].CleanupDone)
 }
 
 func TestCapturePackageCleanupHookExtractsExecutableScript(t *testing.T) {
@@ -241,8 +367,133 @@ func TestResetContinuesAfterPackageCleanupFailure(t *testing.T) {
 	require.True(t, state.Packages[0].CleanupDone)
 }
 
+func TestOpenEBSPackageEnvFollowsConfig(t *testing.T) {
+	base := DefaultConfig()
+	require.Empty(t, base.OpenEBSStorage, "the package default applies when openebsStorage is unset")
+	require.False(t, base.EnableOpenebsNFSCSI)
+
+	// Hostpath mode: the NFS CSI driver is opt-in and nothing else is passed.
+	require.Equal(t, map[string]string{"OPENEBS_NFS_CSI": "false"}, openebsPackageEnv(base))
+	require.Equal(t, map[string]string{"OPENEBS_NFS_CSI": "false"}, incrementalPackageEnv(base, "openebs"))
+
+	// An explicit storage path is honoured by both package paths.
+	hostpath := base
+	hostpath.OpenEBSStorage = "/var/openebs"
+	require.Equal(t, map[string]string{
+		"OPENEBS_NFS_CSI":        "false",
+		"OPENEBS_STORAGE_PREFIX": "/var/openebs",
+	}, incrementalPackageEnv(hostpath, "openebs"))
+
+	nfs := base
+	nfs.EnableOpenebsNFSCSI = true
+	require.Equal(t, map[string]string{"OPENEBS_NFS_CSI": "true"}, openebsPackageEnv(nfs))
+
+	lvm := base
+	lvm.OpenEBSLVMVolumeGroup = "vg_k8s"
+	require.Equal(t, map[string]string{"OPENEBS_LVM_VG_NAME": "vg_k8s", "OPENEBS_NFS_CSI": "false"}, openebsPackageEnv(lvm))
+	require.Equal(t, map[string]string{"OPENEBS_LVM_VG_NAME": "vg_k8s", "OPENEBS_NFS_CSI": "false"}, incrementalPackageEnv(lvm, "openebs"))
+	require.NotContains(t, incrementalPackageEnv(lvm, "openebs"), "OPENEBS_STORAGE_PREFIX")
+
+	extra := lvm
+	extra.OpenEBSLVMVolumeGroups = "fast:vg_fast,slow:vg_slow"
+	require.Equal(t, map[string]string{
+		"OPENEBS_LVM_VG_NAME":       "vg_k8s",
+		"OPENEBS_LVM_VOLUME_GROUPS": "fast:vg_fast,slow:vg_slow",
+		"OPENEBS_NFS_CSI":           "false",
+	}, incrementalPackageEnv(extra, "openebs"))
+
+	// Extra classes without a volume group are rejected by validation, and the
+	// env helper must never forward them on their own.
+	orphan := base
+	orphan.OpenEBSLVMVolumeGroups = "fast:vg_fast"
+	require.Equal(t, map[string]string{"OPENEBS_NFS_CSI": "false"}, openebsPackageEnv(orphan))
+}
+
+func TestInstallDistributionPackagesPassesOpenEBSLVMEnv(t *testing.T) {
+	runner := &recordingRunner{inspect: `{"OCIv1":{"Config":{"Labels":{"init":"bash opt/sealos/package-init.sh"}}}}`}
+	cfg := DefaultConfig()
+	cfg.Masters = "192.0.2.10"
+	cfg.User = "root"
+	cfg.OpenEBSLVMVolumeGroup = "vg_k8s"
+	installer := Installer{Config: cfg, Runner: runner, Stdout: io.Discard}
+
+	require.NoError(t, installer.installDistributionPackages(context.Background(), []distribution.ResolvedPackage{{
+		Package: distribution.Package{Name: "openebs", Version: "v3.10.0"},
+		Image:   "ghcr.io/example/openebs:v3.10.0",
+	}}, nil))
+	require.Len(t, runner.commands, 3)
+	require.Contains(t, runner.commands[1], "sealos run --package --force ghcr.io/example/openebs:v3.10.0")
+	require.Contains(t, runner.commands[1], "--env OPENEBS_LVM_VG_NAME=vg_k8s")
+	require.Contains(t, runner.commands[1], "--env OPENEBS_NFS_CSI=false")
+	require.NotContains(t, runner.commands[1], "OPENEBS_LVM_VOLUME_GROUPS")
+	require.NotContains(t, runner.commands[1], "OPENEBS_STORAGE_PREFIX")
+}
+
+func TestInstallDistributionPackagesPassesOpenEBSStorageAndNFSCSI(t *testing.T) {
+	runner := &recordingRunner{inspect: `{"OCIv1":{"Config":{"Labels":{"init":"bash opt/sealos/package-init.sh"}}}}`}
+	cfg := DefaultConfig()
+	cfg.Masters = "192.0.2.10"
+	cfg.User = "root"
+	cfg.OpenEBSStorage = "/data/openebs-e2e"
+	cfg.EnableOpenebsNFSCSI = true
+	installer := Installer{Config: cfg, Runner: runner, Stdout: io.Discard}
+
+	require.NoError(t, installer.installDistributionPackages(context.Background(), []distribution.ResolvedPackage{{
+		Package: distribution.Package{Name: "openebs", Version: "v3.10.0"},
+		Image:   "ghcr.io/example/openebs:v3.10.0",
+	}}, nil))
+	require.Len(t, runner.commands, 3)
+	require.Contains(t, runner.commands[1], "sealos run --package --force ghcr.io/example/openebs:v3.10.0")
+	require.Contains(t, runner.commands[1], "--env OPENEBS_STORAGE_PREFIX=/data/openebs-e2e")
+	require.Contains(t, runner.commands[1], "--env OPENEBS_NFS_CSI=true")
+	require.NotContains(t, runner.commands[1], "OPENEBS_LVM_VG_NAME")
+}
+
+func TestCloudOpenEBSStoragePrefixKeepsSealosCloudDefault(t *testing.T) {
+	require.Empty(t, DefaultConfig().OpenEBSStorage)
+	require.Equal(t, "/var/openebs", (&Installer{Config: DefaultConfig()}).cloudOpenEBSStoragePrefix())
+	require.Equal(t, "/data/openebs", (&Installer{Config: Config{OpenEBSStorage: "/data/openebs"}}).cloudOpenEBSStoragePrefix())
+}
+
+func TestValidateOpenEBSStoragePath(t *testing.T) {
+	cfg := DefaultConfig()
+	cfg.Masters = "192.0.2.10"
+	cfg.CloudDomain = "cloud.example.com"
+	require.NoError(t, cfg.Validate())
+	cfg.OpenEBSStorage = "/data/openebs/e2e-1"
+	require.NoError(t, cfg.Validate())
+	cfg.OpenEBSStorage = "data/openebs"
+	require.ErrorContains(t, cfg.Validate(), "OpenEBS storage path \"data/openebs\" must be an absolute path")
+	cfg.OpenEBSStorage = "/data/open ebs"
+	require.ErrorContains(t, cfg.Validate(), "must be an absolute path")
+}
+
+func TestValidateOpenEBSLVM(t *testing.T) {
+	require.NoError(t, validateOpenEBSLVM("", ""))
+	require.NoError(t, validateOpenEBSLVM("vg_k8s", ""))
+	require.NoError(t, validateOpenEBSLVM("vg_k8s", "fast:vg_fast,slow:vg_slow-2"))
+	require.ErrorContains(t, validateOpenEBSLVM("", "fast:vg_fast"), "require an OpenEBS LVM volume group")
+	require.ErrorContains(t, validateOpenEBSLVM("-vg", ""), "OpenEBS LVM volume group \"-vg\"")
+	require.ErrorContains(t, validateOpenEBSLVM("vg_k8s", "fast"), "must look like <storageClassName>:<volumeGroup>")
+	require.ErrorContains(t, validateOpenEBSLVM("vg_k8s", "Fast:vg_fast"), "invalid StorageClass name")
+	require.ErrorContains(t, validateOpenEBSLVM("vg_k8s", "fast:vg/fast"), "invalid volume group")
+	require.ErrorContains(t, validateOpenEBSLVM("vg_k8s", "openebs-backup:vg_fast"), "fixed StorageClass name")
+	require.ErrorContains(t, validateOpenEBSLVM("vg_k8s", "fast:vg_a,fast:vg_b"), "duplicate StorageClass name")
+
+	cfg := DefaultConfig()
+	cfg.Masters = "192.0.2.10"
+	cfg.CloudDomain = "cloud.example.com"
+	cfg.OpenEBSLVMVolumeGroup = "vg_k8s"
+	require.NoError(t, cfg.Validate())
+	cfg.OpenEBSLVMVolumeGroups = "fast:vg_fast"
+	require.NoError(t, cfg.Validate())
+	cfg.OpenEBSLVMVolumeGroups = "fast"
+	require.ErrorContains(t, cfg.Validate(), "must look like <storageClassName>:<volumeGroup>")
+}
+
 type recordingRunner struct {
 	commands []string
+	inspect  string
 }
 
 func (r *recordingRunner) Run(_ context.Context, command Command) error {
@@ -250,7 +501,10 @@ func (r *recordingRunner) Run(_ context.Context, command Command) error {
 	return nil
 }
 
-func (r *recordingRunner) Output(context.Context, Command) ([]byte, error) {
+func (r *recordingRunner) Output(_ context.Context, command Command) ([]byte, error) {
+	if r.inspect != "" && len(command.Args) > 0 && command.Args[0] == "inspect" {
+		return []byte(r.inspect), nil
+	}
 	return []byte(""), nil
 }
 

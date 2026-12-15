@@ -27,7 +27,10 @@
 | `cloudDomain` | string | 空 | Sealos Cloud 访问域名 |
 | `cloudPort` | number | `443` | Sealos Cloud HTTPS 端口 |
 | `maxPods` | number | `120` | 每节点最大 Pod 数 |
-| `openebsStorage` | string | `/var/openebs` | OpenEBS 存储路径 |
+| `openebsStorage` | string | 空 | OpenEBS hostpath 存储根目录（provisioner 用 `<prefix>/local`，`openebs-backup` 用 `<prefix>/backup`），必须是绝对路径；留空时 `openebs` package 使用自己的默认值 `/data/openebs`（cloud-pro 安装器留空时回退到 `/var/openebs`） |
+| `openebsLvmVolumeGroup` | string | 空 | OpenEBS LVM 卷组名；设置后启用 LVM localpv 驱动（`openebs-vg-lvm` 为默认 StorageClass），留空则安装 hostpath localpv |
+| `openebsLvmVolumeGroups` | string | 空 | 额外的 LVM StorageClass，格式 `class:vg,class:vg`；要求同时设置 `openebsLvmVolumeGroup`，且不能使用 `openebs-backup` / `openebs-vg-lvm` 这两个固定名称 |
+| `enableOpenebsNFSCSI` | bool | `false` | 安装 OpenEBS 自带的 csi-driver-nfs（只提供驱动，不创建 StorageClass，供外部 NFS 服务器使用）；默认不安装，之前装过的 `nfs-csi` release 会被卸载 |
 | `containerdStorage` | string | `/var/lib/containerd` | containerd 存储路径 |
 | `podCIDR` | string | `100.64.0.0/10` | Kubernetes Pod CIDR |
 | `serviceCIDR` | string | `10.96.0.0/22` | Kubernetes Service CIDR |
@@ -124,4 +127,6 @@ distributionManifest:
 - `certPath` 和 `keyPath` 必须同时提供，且必须是绝对路径。
 - `enableACME` 与自定义证书互斥。
 - `cluster` 只能是单段目录名，不能包含 `/`、`.` 或 `..`。
+- OpenEBS LVM：VG 名可用字母、数字、`.`、`_`、`-`、`+`，必须以字母或数字开头；`openebsLvmVolumeGroups` 里的 StorageClass 名必须是合法的小写 DNS 标签，且不能重复。对应的 CLI 参数是 `--openebs-lvm-vg` 和 `--openebs-lvm-volume-groups`，环境变量是 `SEALOS_V2_OPENEBS_LVM_VG` / `SEALOS_V2_OPENEBS_LVM_VGS`。该入口只把参数传给 `openebs` package，卷组需要事先在节点上创建好。
+- OpenEBS hostpath 存储目录：`openebsStorage`（`--openebs-storage` / `SEALOS_V2_OPENEBS_STORAGE`）设置后会传给 package；路径只能是绝对路径，由字母、数字、`.`、`_`、`-`、`/` 组成。NFS CSI 驱动默认不安装，需要时设置 `enableOpenebsNFSCSI: true`（`--openebs-nfs-csi` / `SEALOS_V2_OPENEBS_NFS_CSI`）。
 - 修改配置后先 `--dry-run`，确认解析结果再执行。
