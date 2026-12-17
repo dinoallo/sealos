@@ -31,10 +31,10 @@
    kubectl get pods -A
    ```
 
-5. 检查 SSH 连通性：
+5. 检查 SSH 连通性，每一台 master 和 worker 都要执行（`sealos distribution preflight` 也会逐台检查 SSH 和磁盘）：
 
    ```bash
-   ssh -o BatchMode=yes -i <key> -p <port> <user>@<master> true
+   ssh -o BatchMode=yes -i <key> -p <port> <user>@<node> true
    ```
 
 ## 常见错误
@@ -44,6 +44,8 @@
 | `distribution is required` | 没有提供 distribution 或配置文件 | 传 `--distribution <ref>` 或在配置里写 `distribution` |
 | `distribution manifest could not be resolved; define packages inline in the config file` | inline CLI 没有 `--config`，或配置缺少 `distributionManifest` | 添加内联 manifest，或改用 repo-based CLI |
 | `masters are required` | 非交互模式缺少 master | 传 `--masters` 或配置 `masters` |
+| `invalid nodes: ...` / `invalid masters: ...` | 节点列表不是 IP、CIDR 或 IP 区间，或 `:端口` 非法 | 按 `sealos run` 接受的格式修正：逗号列表、CIDR、`a-b` 区间，可带 `:端口` |
+| `node <ip> is also listed as a master` | 同一台机器同时出现在 `masters` 和 `nodes` | 从 `nodes` 里删掉这台机器 |
 | `cloud domain is required` | 非交互模式缺少域名 | 传 `--cloud-domain` 或配置 `cloudDomain` |
 | `ssh port must be greater than zero` | `sshPort` 为 0 | 设置为 `22` 或实际端口 |
 | `cloud port must be greater than zero` | `cloudPort` 为 0 | 设置为 `443` 或实际端口 |
@@ -60,6 +62,8 @@
 | `package <ref> did not complete its previous init` | 上一次安装中该 package 的 init 没有跑完，默认不允许在半初始化的目标上重跑 init | 推荐 `sealos distribution reset` 后重装；用户明确接受风险时才加 `--retry-failed` |
 | `Kubernetes control plane files exist ... kubeadm init cannot be resumed` | master 上有控制面文件但 API 不可达，本地 Clusterfile 是 `ClusterFailed` | 不能 resume；`sealos distribution reset` 后重装 |
 | `remote Kubernetes state ... is incomplete; run sealos distribution reset before retrying` | 目标机残留不完整的 Kubernetes 状态 | 停止并报告；只有用户明确要求时才执行 reset |
+| `manifest unknown` / `not found`（拉取 package 镜像） | distribution 里引用的 tag 没有发布，例如只发布了 `<version>-amd64`，没有多架构的 `<version>` manifest list | 在 package 仓库补发 manifest list，或把 `remote.image` 指向已发布的 tag |
+| worker 上 `kube-sealos-lvscare` 一直 `ImagePullBackOff` | kubernetes package 没有随 `/registry` 附带 `sealos/lvscare` 镜像，worker 的 API Server VIP 依赖这个静态 Pod | 在 kubernetes package 的 `registry/docker` 里附带 lvscare 镜像；补齐前节点重启后 worker 会 NotReady |
 | `wait ... timeout` / `context deadline exceeded` | 集群资源未在 `waitTimeout` 内就绪 | 检查节点、Pod、网络和日志；必要时增大 `--wait-timeout` 后重试 |
 | SSH 连接失败 | 用户、私钥、端口或目标地址不对 | 用 `ssh -o BatchMode=yes ... true` 验证；不要在报告里打印私钥内容 |
 

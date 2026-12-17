@@ -27,16 +27,23 @@ import (
 
 type preflightRunner struct {
 	diskAvailableKB string
+	unreachable     map[string]bool
 	commands        []Command
 }
 
 func (r *preflightRunner) Run(_ context.Context, command Command) error {
 	r.commands = append(r.commands, command)
+	if r.unreachable[sshTarget(command)] {
+		return fmt.Errorf("ssh: connect to host %s: connection refused", sshTarget(command))
+	}
 	return nil
 }
 
 func (r *preflightRunner) Output(_ context.Context, command Command) ([]byte, error) {
 	r.commands = append(r.commands, command)
+	if r.unreachable[sshTarget(command)] {
+		return nil, fmt.Errorf("ssh: connect to host %s: connection refused", sshTarget(command))
+	}
 	text := command.String()
 	switch {
 	case strings.Contains(text, "df -Pk"):
@@ -113,16 +120,122 @@ func TestValidateForManifestCloudDomain(t *testing.T) {
 	require.NoError(t, cfg.ValidateForManifest(&distribution.Manifest{Name: "cloud"}))
 }
 
-func TestFirstMasterUsesPortFromMasters(t *testing.T) {
-	host, port, ok := firstMaster("192.0.2.10:2222", 22)
-	require.True(t, ok)
-	require.Equal(t, "192.0.2.10", host)
-	require.Equal(t, uint16(2222), port)
+// sshTarget returns the host of the ssh destination in command, if any.
+func sshTarget(command Command) string {
+	for _, arg := range command.Args {
+		if user, host, ok := strings.Cut(arg, "@"); ok && user != "" {
+			return host
+		}
+	}
+	return ""
+}
 
-	host, port, ok = firstMaster("192.0.2.10", 2222)
-	require.True(t, ok)
-	require.Equal(t, "192.0.2.10", host)
-	require.Equal(t, uint16(2222), port)
+// sshArgsFor returns the arguments of the ssh command aimed at host.
+func sshArgsFor(runner *preflightRunner, host string) []string {
+	for _, command := range runner.commands {
+		if command.Name == "ssh" && sshTarget(command) == host {
+			return command.Args
+		}
+	}
+	return nil
+}
+
+func checkNamed(checks []PreflightCheck, name string) *PreflightCheck {
+	for index := range checks {
+		if checks[index].Name == name {
+			return &checks[index]
+		}
+	}
+	return nil
+}
+
+func TestListTargetsExpandsPortsAndRanges(t *testing.T) {
+	targets, err := listTargets("192.0.2.10:2222,192.0.2.11", 22)
+	require.NoError(t, err)
+	require.Equal(t, []hostPort{{host: "192.0.2.10", port: 2222}, {host: "192.0.2.11", port: 22}}, targets)
+
+	targets, err = listTargets("192.0.2.10", 0)
+	require.NoError(t, err)
+	require.Equal(t, []hostPort{{host: "192.0.2.10", port: DefaultSSHPort}}, targets)
+
+	targets, err = listTargets("192.0.2.10-192.0.2.11", 2222)
+	require.NoError(t, err)
+	require.Equal(t, []hostPort{{host: "192.0.2.10", port: 2222}, {host: "192.0.2.11", port: 2222}}, targets)
+
+	_, err = listTargets("192.0.2.10:ssh", 22)
+	require.ErrorContains(t, err, "invalid port")
+
+	_, _, err = hostLists("192.0.2.10", "192.0.2.11,192.0.2.10", 22)
+	require.ErrorContains(t, err, "node 192.0.2.10 is also listed as a master")
+
+	_, _, err = hostLists("192.0.2.10", "node-a", 22)
+	require.ErrorContains(t, err, "invalid nodes")
+}
+
+func TestPreflightChecksEveryWorker(t *testing.T) {
+	manifest := &distribution.Manifest{Name: "platform", Version: "v0.1.0"}
+	cfg := DefaultConfig()
+	cfg.Masters = "192.0.2.10:22"
+	cfg.Nodes = "192.0.2.11,192.0.2.12:2222"
+	cfg.SSHKey = "/root/.ssh/id_rsa"
+	runner := &preflightRunner{diskAvailableKB: "90000000"}
+	installer := &Installer{Config: cfg, Runner: runner}
+	checks, err := installer.Preflight(context.Background(), manifest, nil)
+	require.NoError(t, err)
+	// configuration, manifest, ssh, disk, ports, containerd, registry + 2 per worker
+	require.Len(t, checks, 11)
+	for _, check := range checks {
+		require.Equal(t, PreflightOK, check.Status, check.Name)
+	}
+	for _, name := range []string{"ssh(192.0.2.11)", "disk(192.0.2.11)", "ssh(192.0.2.12)", "disk(192.0.2.12)"} {
+		require.NotNil(t, checkNamed(checks, name), name)
+	}
+	require.Contains(t, sshArgsFor(runner, "192.0.2.11"), "-p")
+	require.Contains(t, sshArgsFor(runner, "192.0.2.11"), "22")
+	require.Contains(t, sshArgsFor(runner, "192.0.2.12"), "2222")
+	args := sshArgsFor(runner, "192.0.2.12")
+	require.Equal(t, []string{"root@192.0.2.12", "--", "true"}, args[len(args)-3:])
+	require.Contains(t, args, "StrictHostKeyChecking=accept-new")
+	// ports and services are only probed on the first master
+	for _, command := range runner.commands {
+		if text := command.String(); strings.Contains(text, "ss -ltn") || strings.Contains(text, "curl -fsS") {
+			require.Equal(t, "192.0.2.10", sshTarget(command), text)
+		}
+	}
+}
+
+func TestPreflightReportsUnreachableWorkerAndContinues(t *testing.T) {
+	manifest := &distribution.Manifest{Name: "platform", Version: "v0.1.0"}
+	cfg := DefaultConfig()
+	cfg.Masters = "192.0.2.10"
+	cfg.Nodes = "192.0.2.11,192.0.2.12,192.0.2.13"
+	cfg.SSHKey = "/root/.ssh/id_rsa"
+	runner := &preflightRunner{diskAvailableKB: "90000000", unreachable: map[string]bool{"192.0.2.12": true}}
+	installer := &Installer{Config: cfg, Runner: runner}
+	checks, err := installer.Preflight(context.Background(), manifest, nil)
+	require.NoError(t, err)
+	require.Equal(t, PreflightFail, checkNamed(checks, "ssh(192.0.2.12)").Status)
+	require.Contains(t, checkNamed(checks, "ssh(192.0.2.12)").Message, "connection refused")
+	require.Nil(t, checkNamed(checks, "disk(192.0.2.12)"))
+	require.Equal(t, PreflightOK, checkNamed(checks, "ssh(192.0.2.11)").Status)
+	require.Equal(t, PreflightOK, checkNamed(checks, "ssh(192.0.2.13)").Status)
+	require.Equal(t, PreflightOK, checkNamed(checks, "disk(192.0.2.13)").Status)
+}
+
+func TestPreflightRejectsMasterListedAsWorker(t *testing.T) {
+	manifest := &distribution.Manifest{Name: "platform", Version: "v0.1.0"}
+	cfg := DefaultConfig()
+	cfg.Masters = "192.0.2.10"
+	cfg.Nodes = "192.0.2.10,192.0.2.11"
+	cfg.SSHKey = "/root/.ssh/id_rsa"
+	runner := &preflightRunner{}
+	installer := &Installer{Config: cfg, Runner: runner}
+	checks, err := installer.Preflight(context.Background(), manifest, nil)
+	require.NoError(t, err)
+	require.Equal(t, PreflightFail, checkNamed(checks, "configuration").Status)
+	require.Equal(t, PreflightFail, checkNamed(checks, "ssh").Status)
+	require.Contains(t, checkNamed(checks, "ssh").Message, "also listed as a master")
+	require.Empty(t, runner.commands)
 }
 
 func TestInstallBootstrapAppliesProxy(t *testing.T) {

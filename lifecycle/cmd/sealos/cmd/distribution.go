@@ -73,7 +73,8 @@ func newDistributionInstallCmd() *cobra.Command {
 			return nil
 		},
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if _, err := applyDistributionConfigFile(configPath, &cfg, cmd); err != nil {
+			provided, err := applyDistributionConfigFile(configPath, &cfg, cmd)
+			if err != nil {
 				return err
 			}
 			if len(args) == 1 {
@@ -101,10 +102,22 @@ func newDistributionInstallCmd() *cobra.Command {
 			if cfg.Distribution != manifest.Ref() {
 				fmt.Fprintf(cmd.ErrOrStderr(), "warning: distribution %q does not match manifest %q\n", cfg.Distribution, manifest.Ref())
 			}
-			if !interactive {
-				if err := cfg.ValidateForManifest(manifest); err != nil {
-					return fmt.Errorf("invalid installation configuration: %w; provide the value with a flag or enable interactive prompts", err)
+			if interactive {
+				// Workers are only asked about when the masters were asked
+				// about too, so scripted installs that pass --masters keep
+				// running without a prompt.
+				askWorkers := !provided["masters"] && strings.TrimSpace(cfg.Masters) == ""
+				if err := promptInstallConfig(&cfg, provided, manifest); err != nil {
+					return err
 				}
+				if askWorkers {
+					if err := promptWorkerNodes(&cfg, provided); err != nil {
+						return err
+					}
+				}
+			}
+			if err := cfg.ValidateForManifest(manifest); err != nil {
+				return fmt.Errorf("invalid installation configuration: %w; provide the value with a flag or enable interactive prompts", err)
 			}
 			resolved, err := distribution.ResolvePackages(manifest, distribution.ResolveOptions{
 				Mode:          cfg.PackageMode,
@@ -356,6 +369,7 @@ func addDistributionStateFlags(cmd *cobra.Command, cfg *cloudinstall.Config, rep
 	flags.StringVar(&cfg.BuildCache, "build-cache", cfg.BuildCache, "cache directory for built container images")
 	flags.StringVar(&cfg.ClusterName, "cluster", cfg.ClusterName, "stable cluster name or ID used to manage package state")
 	flags.StringVar(&cfg.Masters, "masters", cfg.Masters, "comma-separated master nodes")
+	flags.StringVar(&cfg.Nodes, "nodes", cfg.Nodes, "comma-separated worker nodes")
 	flags.Uint16Var(&cfg.SSHPort, "ssh-port", cfg.SSHPort, "SSH port")
 	flags.StringVar(&cfg.StateDir, "state-dir", cfg.StateDir, "package state directory")
 	flags.StringVar(&cfg.TargetID, "target-id", cfg.TargetID, "stable package state target identifier")
@@ -848,6 +862,17 @@ func promptInstallConfig(cfg *cloudinstall.Config, provided map[string]bool, man
 		}
 	}
 	return nil
+}
+
+// promptWorkerNodes asks for the optional worker nodes unless a flag or the
+// config file already provided them.
+func promptWorkerNodes(cfg *cloudinstall.Config, provided map[string]bool) error {
+	if provided["nodes"] || strings.TrimSpace(cfg.Nodes) != "" {
+		return nil
+	}
+	var err error
+	cfg.Nodes, err = promptValue("Worker nodes (comma-separated, optional)", cfg.Nodes, false, false)
+	return err
 }
 
 func newDistributionAdoptCmd() *cobra.Command {

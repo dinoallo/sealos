@@ -56,7 +56,7 @@ sealos distribution install --help
 3. **准备配置**：
    - repo-based：优先用 `--distribution <ref> --masters ...`；`cloud` distribution 再加 `--cloud-domain ...`；参数多时写严格 YAML 配置文件，通过 `--config` 传入。
    - inline：必须准备包含 `distributionManifest` 的配置文件；仅传 `--distribution` 会报 `distribution manifest could not be resolved; define packages inline in the config file`。
-4. **预检**：确认 `sealos` 可执行、SSH 可达（例如 `ssh -o BatchMode=yes -i <key> -p <port> <user>@<master> true`）、目标端口和域名可达。SSH 不通时停止并报告，不要继续安装。
+4. **预检**：确认 `sealos` 可执行、每一台 master 和 worker 的 SSH 都可达（例如对每个节点执行 `ssh -o BatchMode=yes -i <key> -p <port> <user>@<node> true`，或运行 `sealos distribution preflight`）、目标端口和域名可达。任何一台 SSH 不通时停止并报告，不要继续安装。
 5. **dry-run**：执行 `sealos distribution install ... --interactive=false --dry-run`。检查解析出的镜像、package 顺序和命令；dry-run 不写 package state。
 6. **安装**：去掉 `--dry-run` 执行。保持 `--interactive=false` 以避免卡在提示；只有用户明确要求交互式安装时，才使用默认交互模式。
 7. **验证**：

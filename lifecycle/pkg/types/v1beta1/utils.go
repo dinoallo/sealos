@@ -219,8 +219,10 @@ func (c *Cluster) GetImageEndpoint() string {
 func (c *Cluster) GetLvscareImage() string {
 	root := c.GetRootfsImage()
 	if root != nil {
-		vip := maps.GetFromKeys(root.Labels, ImageKubeLvscareImageKey)
-		return stringsutil.RenderTextWithEnv(vip, root.Env)
+		image := maps.GetFromKeys(root.Labels, ImageKubeLvscareImageKey)
+		if image = stringsutil.RenderTextWithEnv(image, root.Env); image != "" {
+			return image
+		}
 	}
 	return DefaultLvsCareImage
 }

@@ -138,6 +138,15 @@ func TestValidateResetRequiresMasterNodes(t *testing.T) {
 	require.ErrorContains(t, cfg.ValidateReset(), "masters are required")
 }
 
+func TestValidateResetRejectsMasterListedAsWorker(t *testing.T) {
+	cfg := DefaultConfig()
+	cfg.Masters = "192.0.2.10"
+	cfg.Nodes = "192.0.2.11,192.0.2.10"
+	require.ErrorContains(t, cfg.ValidateReset(), "also listed as a master")
+	cfg.Nodes = "192.0.2.11"
+	require.NoError(t, cfg.ValidateReset())
+}
+
 func TestRecordInstalledState(t *testing.T) {
 	cfg := DefaultConfig()
 	cfg.Masters = "192.0.2.10"

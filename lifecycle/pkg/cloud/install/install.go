@@ -354,6 +354,9 @@ func (c Config) ValidateReset() error {
 	if strings.TrimSpace(c.Masters) == "" {
 		return errors.New("masters are required")
 	}
+	if _, _, err := hostLists(c.Masters, c.Nodes, c.SSHPort); err != nil {
+		return err
+	}
 	if strings.TrimSpace(c.User) == "" {
 		return errors.New("SSH user is required")
 	}
@@ -499,6 +502,9 @@ func (c Config) validate(requireCloudDomain bool) error {
 	}
 	if strings.TrimSpace(c.Masters) == "" {
 		return errors.New("masters are required")
+	}
+	if _, _, err := hostLists(c.Masters, c.Nodes, c.SSHPort); err != nil {
+		return err
 	}
 	if requireCloudDomain && strings.TrimSpace(c.CloudDomain) == "" {
 		return errors.New("cloud domain is required")
@@ -2162,7 +2168,7 @@ func (i *Installer) kubernetesCommand(image string) Command {
 }
 
 func (i *Installer) systemPackageCommand(image string) Command {
-	return i.packageImageWithEnvs(image, map[string]string{
+	return i.nodePackageWithEnvs(image, map[string]string{
 		"registryDomain":   "sealos.hub",
 		"registryPort":     "5000",
 		"registryUsername": "admin",
@@ -2170,7 +2176,22 @@ func (i *Installer) systemPackageCommand(image string) Command {
 	})
 }
 
+// nodePackageWithEnvs builds a `sealos run --package` command for a package
+// whose init hook provisions every node, such as the container runtime stack
+// and Kubernetes itself.
+func (i *Installer) nodePackageWithEnvs(image string, env map[string]string) Command {
+	return i.packageCommand(image, env, true)
+}
+
+// packageImageWithEnvs builds a `sealos run --package` command for a
+// cluster-scoped package. Those hooks manage cluster-level resources such as
+// Helm releases and CRDs, so they are executed once on the master instead of
+// concurrently on every worker.
 func (i *Installer) packageImageWithEnvs(image string, env map[string]string) Command {
+	return i.packageCommand(image, env, false)
+}
+
+func (i *Installer) packageCommand(image string, env map[string]string, allNodes bool) Command {
 	args := []string{"run", "--package", "--force", image}
 	args = i.withCluster(args)
 	appendArg := func(name, value string) {
@@ -2179,7 +2200,9 @@ func (i *Installer) packageImageWithEnvs(image string, env map[string]string) Co
 		}
 	}
 	appendArg("--masters", i.Config.Masters)
-	appendArg("--nodes", i.Config.Nodes)
+	if allNodes {
+		appendArg("--nodes", i.Config.Nodes)
+	}
 	appendArg("--pk", i.Config.SSHKey)
 	appendArg("--pk-passwd", i.Config.SSHKeyPasswd)
 	appendArg("--passwd", i.Config.SSHPassword)
@@ -2386,7 +2409,7 @@ func (i *Installer) ciliumCommand(image string) Command {
 }
 
 func (i *Installer) kubernetesPackageCommand(image string) Command {
-	return i.packageImageWithEnvs(image, map[string]string{
+	return i.nodePackageWithEnvs(image, map[string]string{
 		"KUBEADM_POD_SUBNET":     i.Config.PodCIDR,
 		"KUBEADM_SERVICE_SUBNET": i.Config.ServiceCIDR,
 		"KUBEADM_SERVICE_RANGE":  i.Config.ServiceNodePortRange,

@@ -19,6 +19,7 @@ package kubernetes
 import (
 	"context"
 	"fmt"
+	"net"
 	"path"
 	"strings"
 
@@ -156,16 +157,29 @@ func (k *KubeadmRuntime) clearKubeClient() {
 	k.cli = nil
 }
 
+// lookupHost resolves the API server domain on the host running sealos.
+var lookupHost = net.LookupHost
+
 func (k *KubeadmRuntime) getKubeInterface() (kubernetes.Client, error) {
 	if k.cli != nil {
 		return k.cli, nil
 	}
-	cli, err := kubernetes.NewKubernetesClient(k.pathResolver.AdminFile(), k.getClusterAPIServer())
+	cli, err := kubernetes.NewKubernetesClient(k.pathResolver.AdminFile(), k.localAPIServer())
 	if err != nil {
 		return nil, err
 	}
 	k.cli = cli
 	return cli, nil
+}
+
+// localAPIServer returns an API server address that the host running sealos
+// can reach. The API server domain is only resolvable on cluster nodes, so an
+// installer running outside the cluster connects to the first master instead.
+func (k *KubeadmRuntime) localAPIServer() string {
+	if _, err := lookupHost(k.getAPIServerDomain()); err != nil {
+		return k.getMaster0IPAPIServer()
+	}
+	return k.getClusterAPIServer()
 }
 
 func (k *KubeadmRuntime) getKubeExpansion() (kubernetes.Expansion, error) {

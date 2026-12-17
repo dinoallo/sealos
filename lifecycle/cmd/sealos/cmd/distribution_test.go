@@ -22,6 +22,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/require"
 )
 
@@ -83,6 +84,42 @@ func TestDistributionInstallConfigFile(t *testing.T) {
 	require.Contains(t, output.String(), "--cluster configured")
 	require.Contains(t, output.String(), "cloudDomain=cli.example.com")
 	require.NotContains(t, output.String(), "cloudDomain=config.example.com")
+}
+
+func TestDistributionInstallDryRunPassesWorkerNodes(t *testing.T) {
+	configPath := filepath.Join(t.TempDir(), "install.yaml")
+	var manifest strings.Builder
+	manifest.WriteString("cluster: workers\nmasters: 192.0.2.10:22\ncloudDomain: 192.0.2.10.nip.io\ndryRun: true\n")
+	manifest.WriteString("nodes: 192.0.2.11,192.0.2.12:2222\n")
+	manifest.WriteString("distributionManifest:\n  name: platform\n  version: v0.1.0\n  packages:\n")
+	for _, image := range []string{"ghcr.io/labring/sealos/kubernetes:v1.28.15", "ghcr.io/labring/sealos/cilium:v1.17.1"} {
+		name, version := packageNameAndVersion(image)
+		fmt.Fprintf(&manifest, "    - ref: %s@%s\n      remote:\n        image: %s\n", name, version, image)
+	}
+	require.NoError(t, os.WriteFile(configPath, []byte(manifest.String()), 0o600))
+
+	cmd := newDistributionInstallCmd()
+	var output bytes.Buffer
+	cmd.SetOut(&output)
+	cmd.SetErr(&output)
+	cmd.SetArgs([]string{
+		"--interactive=false",
+		"--config", configPath,
+		"--config-dir", t.TempDir(),
+	})
+
+	require.NoError(t, cmd.Execute())
+	require.Contains(t, output.String(), "--masters 192.0.2.10:22 --nodes 192.0.2.11,192.0.2.12:2222")
+}
+
+func TestDistributionStateCommandsAcceptWorkerNodes(t *testing.T) {
+	for name, cmd := range map[string]*cobra.Command{
+		"adopt":  newDistributionAdoptCmd(),
+		"diff":   newDistributionDiffCmd(),
+		"status": newDistributionStatusCmd(),
+	} {
+		require.NotNil(t, cmd.Flags().Lookup("nodes"), name)
+	}
 }
 
 var testDistributionImages = []string{

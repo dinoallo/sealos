@@ -16,3 +16,24 @@ func TestGetVIPFallsBackWhenRootfsDoesNotDeclareVIP(t *testing.T) {
 		t.Fatalf("GetVIP() = %q, want %q", got, want)
 	}
 }
+
+func TestGetLvscareImageFallsBackWhenRootfsDoesNotDeclareImage(t *testing.T) {
+	cluster := &Cluster{Status: ClusterStatus{Mounts: []MountImage{{
+		Type:   RootfsImage,
+		Labels: map[string]string{},
+	}}}}
+	if got, want := cluster.GetLvscareImage(), DefaultLvsCareImage; got != want {
+		t.Fatalf("GetLvscareImage() = %q, want %q", got, want)
+	}
+
+	// A rootfs image can render the image reference from its environment.
+	const tmpl = "${registryDomain}:${registryPort}/sealos/lvscare:v1"
+	cluster.Status.Mounts[0].Labels[ImageKubeLvscareImageKey] = tmpl
+	cluster.Status.Mounts[0].Env = map[string]string{
+		"registryDomain": "sealos.hub",
+		"registryPort":   "5000",
+	}
+	if got, want := cluster.GetLvscareImage(), "sealos.hub:5000/sealos/lvscare:v1"; got != want {
+		t.Fatalf("GetLvscareImage() = %q, want %q", got, want)
+	}
+}

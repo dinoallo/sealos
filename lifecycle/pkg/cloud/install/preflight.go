@@ -17,7 +17,6 @@ package install
 import (
 	"context"
 	"fmt"
-	"net"
 	"strconv"
 	"strings"
 
@@ -41,10 +40,13 @@ type PreflightCheck struct {
 
 const preflightMinimumDiskKB = 10 * 1024 * 1024 // 10 GiB
 
-// Preflight runs best-effort installation checks. Checks that require a
-// remote node are skipped when no master is configured or when the SSH key is
-// not available. A failed check does not prevent the caller from continuing;
-// the CLI decides how to report the results.
+// Preflight runs best-effort installation checks. The first master is probed
+// for SSH, disk, ports and services; every other master and worker is probed
+// for SSH and disk so an unreachable node surfaces before the master is
+// initialized. Checks that require a remote node are skipped when no master is
+// configured or when the SSH key is not available. A failed check does not
+// prevent the caller from continuing; the CLI decides how to report the
+// results.
 func (i *Installer) Preflight(ctx context.Context, manifest *distribution.Manifest, resolved []distribution.ResolvedPackage) ([]PreflightCheck, error) {
 	checks := make([]PreflightCheck, 0, 7)
 	if err := i.Config.ValidateForManifest(manifest); err != nil {
@@ -58,8 +60,12 @@ func (i *Installer) Preflight(ctx context.Context, manifest *distribution.Manife
 	}
 	checks = append(checks, PreflightCheck{Name: "manifest", Status: PreflightOK, Message: fmt.Sprintf("%s with %d packages", manifest.Ref(), len(resolved))})
 
-	master, masterPort, ok := firstMaster(i.Config.Masters, i.Config.SSHPort)
-	if !ok {
+	masters, workers, err := hostLists(i.Config.Masters, i.Config.Nodes, i.Config.SSHPort)
+	if err != nil {
+		checks = append(checks, PreflightCheck{Name: "ssh", Status: PreflightFail, Message: err.Error()})
+		return checks, nil
+	}
+	if len(masters) == 0 {
 		checks = append(checks, PreflightCheck{Name: "ssh", Status: PreflightSkip, Message: "no master nodes configured"})
 		return checks, nil
 	}
@@ -72,22 +78,49 @@ func (i *Installer) Preflight(ctx context.Context, manifest *distribution.Manife
 		return checks, nil
 	}
 
-	if err := i.Runner.Run(ctx, i.sshCommand(master, masterPort, "true")); err != nil {
+	primary := masters[0]
+	if err := i.Runner.Run(ctx, i.sshCommand(primary, "true")); err != nil {
 		checks = append(checks, PreflightCheck{Name: "ssh", Status: PreflightFail, Message: err.Error()})
 		return checks, nil
 	}
-	checks = append(checks, PreflightCheck{Name: "ssh", Status: PreflightOK, Message: fmt.Sprintf("%s@%s reachable", i.Config.User, master)})
+	checks = append(checks, PreflightCheck{Name: "ssh", Status: PreflightOK, Message: fmt.Sprintf("%s@%s reachable", i.Config.User, primary.host)})
 
-	checks = append(checks, i.preflightDisk(ctx, master, masterPort))
-	checks = append(checks, i.preflightPorts(ctx, master, masterPort))
-	checks = append(checks, i.preflightService(ctx, master, masterPort, "containerd", "systemctl is-active containerd 2>/dev/null"))
-	checks = append(checks, i.preflightService(ctx, master, masterPort, "registry", "curl -fsS http://127.0.0.1:5000/v2/ >/dev/null 2>&1 && echo ok"))
+	checks = append(checks, i.preflightDisk(ctx, primary, "disk"))
+	checks = append(checks, i.preflightPorts(ctx, primary))
+	checks = append(checks, i.preflightService(ctx, primary, "containerd", "systemctl is-active containerd 2>/dev/null"))
+	checks = append(checks, i.preflightService(ctx, primary, "registry", "curl -fsS http://127.0.0.1:5000/v2/ >/dev/null 2>&1 && echo ok"))
+
+	others := make([]hostPort, 0, len(masters)-1+len(workers))
+	others = append(others, masters[1:]...)
+	others = append(others, workers...)
+	checks = append(checks, i.preflightOtherHosts(ctx, primary, others)...)
 	return checks, nil
 }
 
-func (i *Installer) preflightDisk(ctx context.Context, master string, masterPort uint16) PreflightCheck {
-	const name = "disk"
-	output, err := i.Runner.Output(ctx, i.sshCommand(master, masterPort, "df -Pk /var/lib/containerd 2>/dev/null || df -Pk /"))
+// preflightOtherHosts checks SSH reachability and disk space on every target
+// other than the first master. Registry and Cloud ports only matter on the
+// first master, which is the installation entry point.
+func (i *Installer) preflightOtherHosts(ctx context.Context, primary hostPort, others []hostPort) []PreflightCheck {
+	checks := make([]PreflightCheck, 0, 2*len(others))
+	checked := map[string]bool{primary.host: true}
+	for _, target := range others {
+		if checked[target.host] {
+			continue
+		}
+		checked[target.host] = true
+		name := "ssh(" + target.host + ")"
+		if err := i.Runner.Run(ctx, i.sshCommand(target, "true")); err != nil {
+			checks = append(checks, PreflightCheck{Name: name, Status: PreflightFail, Message: err.Error()})
+			continue
+		}
+		checks = append(checks, PreflightCheck{Name: name, Status: PreflightOK, Message: fmt.Sprintf("%s@%s reachable", i.Config.User, target.host)})
+		checks = append(checks, i.preflightDisk(ctx, target, "disk("+target.host+")"))
+	}
+	return checks
+}
+
+func (i *Installer) preflightDisk(ctx context.Context, target hostPort, name string) PreflightCheck {
+	output, err := i.Runner.Output(ctx, i.sshCommand(target, "df -Pk /var/lib/containerd 2>/dev/null || df -Pk /"))
 	if err != nil {
 		return PreflightCheck{Name: name, Status: PreflightWarn, Message: fmt.Sprintf("could not inspect disk space: %v", err)}
 	}
@@ -109,9 +142,9 @@ func (i *Installer) preflightDisk(ctx context.Context, master string, masterPort
 	return PreflightCheck{Name: name, Status: PreflightOK, Message: fmt.Sprintf("%.1f GiB available", float64(availableKB)/1024/1024)}
 }
 
-func (i *Installer) preflightPorts(ctx context.Context, master string, masterPort uint16) PreflightCheck {
+func (i *Installer) preflightPorts(ctx context.Context, target hostPort) PreflightCheck {
 	const name = "ports"
-	output, err := i.Runner.Output(ctx, i.sshCommand(master, masterPort, "ss -ltn 2>/dev/null || netstat -ltn 2>/dev/null"))
+	output, err := i.Runner.Output(ctx, i.sshCommand(target, "ss -ltn 2>/dev/null || netstat -ltn 2>/dev/null"))
 	if err != nil {
 		return PreflightCheck{Name: name, Status: PreflightWarn, Message: fmt.Sprintf("could not inspect listening ports: %v", err)}
 	}
@@ -124,8 +157,8 @@ func (i *Installer) preflightPorts(ctx context.Context, master string, masterPor
 	return PreflightCheck{Name: name, Status: PreflightOK, Message: fmt.Sprintf("ports %d and 5000 are free", i.Config.CloudPort)}
 }
 
-func (i *Installer) preflightService(ctx context.Context, master string, masterPort uint16, name, command string) PreflightCheck {
-	output, err := i.Runner.Output(ctx, i.sshCommand(master, masterPort, command))
+func (i *Installer) preflightService(ctx context.Context, target hostPort, name, command string) PreflightCheck {
+	output, err := i.Runner.Output(ctx, i.sshCommand(target, command))
 	value := strings.TrimSpace(string(output))
 	if err != nil || (value != "active" && value != "ok") {
 		return PreflightCheck{Name: name, Status: PreflightWarn, Message: fmt.Sprintf("%s is not ready yet; the installer will configure it", name)}
@@ -133,8 +166,10 @@ func (i *Installer) preflightService(ctx context.Context, master string, masterP
 	return PreflightCheck{Name: name, Status: PreflightOK, Message: fmt.Sprintf("%s is ready", name)}
 }
 
-func (i *Installer) sshCommand(master string, port uint16, remoteCommand string) Command {
-	args := []string{"-o", "BatchMode=yes", "-o", "ConnectTimeout=5", "-p", strconv.Itoa(int(port))}
+// sshCommand builds a non-interactive ssh probe. New hosts are accepted like
+// the sealos SSH client does, while a changed host key is still rejected.
+func (i *Installer) sshCommand(target hostPort, remoteCommand string) Command {
+	args := []string{"-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=accept-new", "-o", "ConnectTimeout=5", "-p", strconv.Itoa(int(target.port))}
 	if key := strings.TrimSpace(i.Config.SSHKey); key != "" {
 		args = append(args, "-i", key)
 	}
@@ -142,22 +177,6 @@ func (i *Installer) sshCommand(master string, port uint16, remoteCommand string)
 	if user == "" {
 		user = "root"
 	}
-	args = append(args, fmt.Sprintf("%s@%s", user, master), "--", remoteCommand)
+	args = append(args, fmt.Sprintf("%s@%s", user, target.host), "--", remoteCommand)
 	return Command{Name: "ssh", Args: args}
-}
-
-func firstMaster(masters string, defaultPort uint16) (string, uint16, bool) {
-	for _, item := range strings.Split(masters, ",") {
-		item = strings.TrimSpace(item)
-		if item == "" {
-			continue
-		}
-		if host, port, err := net.SplitHostPort(item); err == nil {
-			if parsed, err := strconv.ParseUint(port, 10, 16); err == nil {
-				return host, uint16(parsed), true
-			}
-		}
-		return item, defaultPort, true
-	}
-	return "", 0, false
 }

@@ -49,7 +49,8 @@ Install it with:
     sealos distribution install <distribution@version> --bundle <bundle.tar> \
       --masters <ip[:port]> --user <ssh-user>
 
-Add --package-mode remote when the bundle only contains image references.
+Add --nodes <ip[:port],...> to install worker nodes, and --package-mode remote
+when the bundle only contains image references.
 With --prefetch, images/ contains saved image tarballs that can be loaded
 with:
 

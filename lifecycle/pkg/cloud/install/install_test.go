@@ -115,6 +115,82 @@ func TestConfigValidation(t *testing.T) {
 	require.ErrorContains(t, cfg.Validate(), "cloud domain is required")
 }
 
+func TestClusterCommandsPassWorkerNodes(t *testing.T) {
+	cfg := DefaultConfig()
+	cfg.ClusterName = "prod"
+	cfg.Masters = "192.0.2.10"
+	cfg.Nodes = "192.0.2.11,192.0.2.12:2222"
+	const image = "ghcr.io/example/kubernetes:v1.28.15"
+	// Node-scoped packages provision every node: the runtime stack and
+	// Kubernetes itself.
+	nodeScoped := func(installer Installer) map[string]Command {
+		return map[string]Command{
+			"kubernetes":        installer.kubernetesCommand(image),
+			"kubernetesPackage": installer.kubernetesPackageCommand(image),
+			"systemPackage":     installer.systemPackageCommand(image),
+		}
+	}
+	// Cluster-scoped hooks manage Helm releases or other cluster-level
+	// resources and must only run once, on the master. Running them on every
+	// worker concurrently races on the same release.
+	masterOnly := func(installer Installer) map[string]Command {
+		return map[string]Command{
+			"ciliumPackage": installer.ciliumPackageCommand(image),
+			"package":       installer.packageImageWithEnvs(image, map[string]string{"K": "V"}),
+		}
+	}
+	// Application images reach every host through the Clusterfile of the cluster.
+	clusterFileHosts := func(installer Installer) map[string]Command {
+		return map[string]Command{
+			"cilium": installer.ciliumCommand(image),
+			"run":    installer.runImage(image),
+			"envs":   installer.imageWithEnvs(image, map[string]string{"K": "V"}),
+		}
+	}
+
+	installer := Installer{Config: cfg}
+	for name, command := range nodeScoped(installer) {
+		require.Equal(t, []string{"--masters", cfg.Masters, "--nodes", cfg.Nodes}, command.Args[6:10], name)
+	}
+	for name, command := range masterOnly(installer) {
+		require.Equal(t, []string{"--masters", cfg.Masters}, command.Args[6:8], name)
+		require.NotContains(t, command.Args, "--nodes", name)
+	}
+	for name, command := range clusterFileHosts(installer) {
+		require.Contains(t, command.Args, "--cluster", name)
+		require.NotContains(t, command.Args, "--nodes", name)
+		require.NotContains(t, command.Args, "--masters", name)
+	}
+
+	cfg.Nodes = ""
+	installer = Installer{Config: cfg}
+	for name, command := range nodeScoped(installer) {
+		require.Contains(t, command.Args, "--masters", name)
+		require.NotContains(t, command.Args, "--nodes", name)
+	}
+}
+
+func TestConfigValidationRejectsBadWorkerLists(t *testing.T) {
+	cfg := DefaultConfig()
+	cfg.Masters = "192.0.2.10:22"
+	cfg.CloudDomain = "cloud.example.com"
+	cfg.Nodes = "192.0.2.11,192.0.2.0/29"
+	require.NoError(t, cfg.Validate())
+
+	cfg.Nodes = "192.0.2.11,192.0.2.10"
+	require.ErrorContains(t, cfg.Validate(), "node 192.0.2.10 is also listed as a master")
+
+	cfg.Nodes = "192.0.2.11:70000"
+	require.ErrorContains(t, cfg.Validate(), "invalid nodes: invalid port")
+
+	cfg.Nodes = "worker-1"
+	require.ErrorContains(t, cfg.Validate(), "invalid nodes: invalid ip")
+
+	cfg.Nodes = ""
+	cfg.Masters = "master-1"
+	require.ErrorContains(t, cfg.Validate(), "invalid masters: invalid ip")
+}
+
 func TestServiceNodePortRangeCommand(t *testing.T) {
 	installer := Installer{Config: DefaultConfig()}
 	command := installer.serviceNodePortRangeCommand()
@@ -215,7 +291,7 @@ func TestConfigFromEnv(t *testing.T) {
 		"SEALOS_V2_REGISTRY_PASSWORD": "secret",
 		"SEALOS_V2_PACKAGE_MODE":      "source",
 		"SEALOS_V2_SOURCE_ROOT":       "/workspace/sealos",
-		"SEALOS_V2_BUILD_CACHE":      "/workspace/cache",
+		"SEALOS_V2_BUILD_CACHE":       "/workspace/cache",
 		"SEALOS_V2_CILIUM_VERSION":    "v1.17.17",
 	}
 	cfg := ConfigFromEnv(func(key string) (string, bool) {
@@ -544,7 +620,7 @@ func testCloudManifest() *distribution.Manifest {
 		colon := strings.LastIndex(image, ":")
 		slash := strings.LastIndex(image[:colon], "/")
 		packages = append(packages, distribution.DistributionPackage{
-			Ref:    image[slash+1 : colon] + "@" + image[colon+1:],
+			Ref:    image[slash+1:colon] + "@" + image[colon+1:],
 			Remote: &distribution.Remote{Image: image},
 		})
 	}

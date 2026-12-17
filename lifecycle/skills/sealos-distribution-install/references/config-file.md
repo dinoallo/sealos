@@ -17,7 +17,7 @@
 | `cluster` | string | `default` | 稳定集群名或 ID，作为 package state 的目录名 |
 | `targetID` | string | 空 | 旧版本兼容的目标 ID；通常不用设置 |
 | `masters` | string | 空 | master 节点，逗号分隔，可带 `:端口` |
-| `nodes` | string | 空 | worker 节点，逗号分隔 |
+| `nodes` | string | 空 | worker 节点，逗号分隔、CIDR 或 IP 区间，可带 `:端口`；只在首次安装时生效，集群已存在时不会再 join 新节点 |
 | `user` | string | `root` | SSH 用户 |
 | `sshPassword` | string | 空 | SSH 密码，敏感 |
 | `sshKey` | string | `~/.ssh/id_rsa` | SSH 私钥路径 |

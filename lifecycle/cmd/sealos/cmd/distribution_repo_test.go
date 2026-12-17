@@ -338,6 +338,7 @@ func TestDistributionAdoptAndDiff(t *testing.T) {
 		"--state-dir", stateDir,
 		"--cluster", "prod",
 		"--masters", "192.0.2.10",
+		"--nodes", "192.0.2.11,192.0.2.12",
 	})
 	require.NoError(t, adopt.Execute())
 	require.Contains(t, adoptOutput.String(), "adopted distribution: sample@v0.1.0")
@@ -346,6 +347,8 @@ func TestDistributionAdoptAndDiff(t *testing.T) {
 	state, err := store.Load()
 	require.NoError(t, err)
 	require.Equal(t, distribution.PackageStatusAdopted, state.Packages[0].Status)
+	require.Equal(t, "192.0.2.10", state.Target.Masters)
+	require.Equal(t, "192.0.2.11,192.0.2.12", state.Target.Nodes)
 
 	diff := newDistributionDiffCmd()
 	var diffOutput bytes.Buffer
