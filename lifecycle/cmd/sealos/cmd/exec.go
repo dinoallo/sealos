@@ -18,6 +18,7 @@ package cmd
 
 import (
 	"context"
+	"fmt"
 	"strings"
 
 	"github.com/spf13/cobra"
@@ -122,11 +123,16 @@ func runCommandOutput(cmd *cobra.Command, cluster *v2.Cluster, targets []string,
 	command := strings.Join(args, " ")
 	for _, target := range targets {
 		output, err := execer.Cmd(target, command)
-		if err != nil {
-			return err
+		// Write the captured output even when the command failed. Callers
+		// such as `distribution reset` only see this stream, so dropping it
+		// would hide the reason a remote cleanup hook failed.
+		if len(output) > 0 {
+			if _, writeErr := cmd.OutOrStdout().Write(output); writeErr != nil {
+				return writeErr
+			}
 		}
-		if _, err := cmd.OutOrStdout().Write(output); err != nil {
-			return err
+		if err != nil {
+			return fmt.Errorf("exec on %s: %w", target, err)
 		}
 	}
 	return nil
