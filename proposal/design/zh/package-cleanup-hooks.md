@@ -117,12 +117,21 @@ reset 之后执行，因此不能假设 Kubernetes、containerd 或本地 regist
 
 1. 按选择的 package mode 解析或构建 package 镜像。
 2. 检查镜像 metadata 中是否存在 `sealos.io/package-clean`。
-3. 没有 label 时按普通 package 记录状态。
-4. 有 label 时校验路径，并在镜像从本地存储删除前提取脚本。
-5. 将提取出的脚本作为 package-state artifact 与已安装 package 关联保存。
+3. 有 label 时校验路径，并在镜像从本地存储删除前提取脚本。
+4. 将提取出的脚本作为 package-state artifact 与该 package 关联保存，并在
+   其 init 执行前把 package 记录为 `installing`。
+5. init 成功后把 package 记录为 `installed`，失败则记录为 `failed` 并保存
+   错误信息。
 
 保存脚本是支持本地源码 package 的必要条件。本地构建的镜像在安装完成后
 可能会被删除，也可能无法在 reset 时从远程 registry 获取。
+
+安装过程会写日志。在任何 package 执行前，先把目标和完整的 package 计划写入
+package state，所有 package 标记为 `planned`。因此只要 package 的 init 已经
+开始，它就一定有记录，这也是失败的安装可以被 reset 的前提。重跑安装时，已
+完成的 package 保留记录并被跳过；init 没有跑完的 package 只有在用户通过
+`--retry-failed` 明确同意时才会重新执行，因为在半初始化的目标上重跑基础
+设施 init 在 Ubuntu 24.04 上观察到过 PID 1 crash。
 
 ### Reset 阶段
 
@@ -141,8 +150,12 @@ hook。`distribution reset` 不会调用旧的 `sealos reset`，也不会调用�
 package state schema 增加每个已安装 package 的可选 cleanup metadata。metadata
 只标识 cleanup artifact 和脚本路径，不保存凭据。
 
-缺少 cleanup metadata 表示该 package 没有 package cleanup hook。如果 reset
-失败，state 文件和未执行的 cleanup artifact 都必须保留，以便重试。
+缺少 cleanup metadata 表示该 package 没有 package cleanup hook。package state
+同样覆盖没有完成的安装：package 在 init 执行前是 `planned`，执行中是
+`installing`，结束后是 `installed` 或 `failed`。reset 会跳过没有 cleanup
+artifact 的 package（包括所有 init 从未执行过的 package），其余 package 不论
+状态如何都会执行 hook。如果 reset 失败，state 文件和未执行的 cleanup artifact
+都必须保留，以便重试。
 
 ## 错误处理
 

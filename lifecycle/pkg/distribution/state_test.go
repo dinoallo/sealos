@@ -146,3 +146,27 @@ func TestStateStoreRejectsInvalidTargetID(t *testing.T) {
 	_, err = NewStateStore(t.TempDir(), "")
 	require.Error(t, err)
 }
+
+func TestInstalledPackageStatusHelpers(t *testing.T) {
+	cases := []struct {
+		status      string
+		cleanupDone bool
+		installed   bool
+		started     bool
+		incomplete  bool
+	}{
+		{status: PackageStatusInstalled, installed: true, started: true},
+		{status: PackageStatusAdopted, installed: true, started: true},
+		{status: "", installed: true, started: true},
+		{status: PackageStatusPlanned, started: false, incomplete: false},
+		{status: PackageStatusInstalling, started: true, incomplete: true},
+		{status: PackageStatusFailed, started: true, incomplete: true},
+		{status: PackageStatusFailed, cleanupDone: true, started: true, incomplete: false},
+	}
+	for _, tc := range cases {
+		pkg := InstalledPackage{Status: tc.status, CleanupDone: tc.cleanupDone}
+		require.Equal(t, tc.installed, pkg.IsInstalled(), "installed %q", tc.status)
+		require.Equal(t, tc.started, pkg.HasStarted(), "started %q", tc.status)
+		require.Equal(t, tc.incomplete, pkg.IsIncomplete(), "incomplete %q", tc.status)
+	}
+}

@@ -267,6 +267,7 @@ targetID: target-prod
 openebsLvmVolumeGroup: vg_k8s
 openebsLvmVolumeGroups: fast:vg_fast,slow:vg_slow
 enableOpenebsNFSCSI: true
+retryFailed: true
 `), 0o600))
 
 	fileConfig, err := LoadConfigFile(path)
@@ -295,6 +296,8 @@ enableOpenebsNFSCSI: true
 	require.True(t, provided["enableOpenebsNFSCSI"])
 	require.True(t, provided["cloudDomain"])
 	require.True(t, provided["enableACME"])
+	require.True(t, cfg.RetryFailed)
+	require.True(t, provided["retryFailed"])
 
 	require.NoError(t, os.WriteFile(path, []byte("unknown: value\n"), 0o600))
 	_, err = LoadConfigFile(path)

@@ -75,7 +75,10 @@ sealos distribution install --help
 - `package ... build context not found` / `Kubefile not found`：source 或 hybrid 的 `packageRepo` 路径，或 `packages/<name>/<version>/Kubefile` 布局不对。
 - `unknown field`：配置文件字段拼写错误；该 CLI 使用严格 YAML。
 - `distribution ... missing package`：`cloud` distribution 需要完整 package 集合；对照 inline 参考中的清单。
-- `package state not found`：检查 `--cluster` / `--state-dir` / `--target-id` 是否与安装时一致；旧版本状态目录可能不同。
+- `package state not found`：检查 `--cluster` / `--state-dir` / `--target-id` 是否与安装时一致；旧版本状态目录可能不同。旧版本 `sealos` 安装失败时不会写 package state，这类目标只能手工清理后重装。
+- `package <ref> did not complete its previous init`：上一次安装中该 package 的 init 没有跑完（`sealos distribution status` 可看到 `failed` / `installing` 和错误）。默认做法是 `sealos distribution reset`（失败后 state 已记录，reset 可用）再重装；只有用户明确接受重跑 init 的风险时才加 `--retry-failed`。
+- `Kubernetes control plane files exist ... kubeadm init cannot be resumed`：master 上有控制面文件但 API 不可达，本地 Clusterfile 停在 `ClusterFailed`。不能 resume，执行 `sealos distribution reset` 后重装。
+- 安装失败后直接重跑 `sealos distribution install` 是安全的：已完成的 package 会按 package state 跳过（包括 containerd / registry 等 init），只继续未完成的部分。
 
 更多错误见 [references/troubleshooting.md](references/troubleshooting.md)。
 

@@ -42,6 +42,7 @@
 | `enableACME` | bool | `false` | 使用 ACME DNS 证书；不能与自定义证书同时启用 |
 | `proxy` | bool | `false` | 把 `ghcr.io` 镜像改写为代理地址 |
 | `dryRun` | bool | `false` | 只打印命令，不执行安装 |
+| `retryFailed` | bool | `false` | 重试上一次没有跑完的 package init（`--retry-failed`）。这类 init 会在半初始化的目标上重写 systemd unit，Ubuntu 24.04 上观察到过 PID 1 crash；默认拒绝，推荐先 `sealos distribution reset` |
 | `configDir` | string | `~/.sealos/cloud` | 安装日志目录 |
 | `stateDir` | string | `/var/lib/sealos/package-state` | package state 根目录 |
 | `waitTimeout` | duration string | `30m` | 等待集群资源的最大时间 |

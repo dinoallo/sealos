@@ -77,7 +77,7 @@ func (i *Installer) InstallIncrementalPackage(ctx context.Context, item distribu
 		image = "ghcr.dockerproxy.net/" + strings.TrimPrefix(image, "ghcr.io/")
 	}
 	env := incrementalPackageEnv(i.Config, item.Package.Name)
-	if err := i.runDistributionPackage(ctx, image, env); err != nil {
+	if err := i.runDistributionPackage(ctx, item.Package.Name, image, env); err != nil {
 		return err
 	}
 	if item.Package.Name == "sealos-oss" {
@@ -91,7 +91,7 @@ func (i *Installer) InstallIncrementalPackage(ctx context.Context, item distribu
 // runDistributionPackage runs one add-on package image. Images that declare
 // the package init label run through the package lifecycle: a plain
 // `sealos run` only executes the image CMD and never reaches the init hook.
-func (i *Installer) runDistributionPackage(ctx context.Context, image string, env map[string]string) error {
+func (i *Installer) runDistributionPackage(ctx context.Context, name, image string, env map[string]string) error {
 	if err := i.pullImage(ctx, image, ""); err != nil {
 		return err
 	}
@@ -100,6 +100,13 @@ func (i *Installer) runDistributionPackage(ctx context.Context, image string, en
 		return err
 	}
 	if packageImage {
+		recorded, found, err := i.recordedPackageByName(name)
+		if err != nil {
+			return err
+		}
+		if err := i.retryIncompleteInit(recorded, found); err != nil {
+			return err
+		}
 		return i.runPulledPackage(ctx, i.packageImageWithEnvs(image, env))
 	}
 	return i.runPulledPackage(ctx, i.imageWithEnvs(image, env))
@@ -127,10 +134,6 @@ func (i *Installer) recordInstalledState(ctx context.Context, manifest *distribu
 	if i.Config.DryRun {
 		return nil
 	}
-	packages, err := InstalledPackages(manifest, i.Config.PackageMode, i.Config.CiliumVersion)
-	if err != nil {
-		return err
-	}
 	store, err := i.stateStore()
 	if err != nil {
 		return err
@@ -140,6 +143,16 @@ func (i *Installer) recordInstalledState(ctx context.Context, manifest *distribu
 		return err
 	}
 	defer unlock()
+	return i.recordInstalledStateLocked(manifest, store)
+}
+
+// recordInstalledStateLocked records every package of the manifest as
+// installed. The caller must hold the StateStore lock.
+func (i *Installer) recordInstalledStateLocked(manifest *distribution.Manifest, store *distribution.StateStore) error {
+	packages, err := InstalledPackages(manifest, i.Config.PackageMode, i.Config.CiliumVersion)
+	if err != nil {
+		return err
+	}
 	previous, err := recordedPackages(store)
 	if err != nil {
 		return err
@@ -198,10 +211,11 @@ func (i *Installer) InstalledPackage(item distribution.ResolvedPackage, mode dis
 	return installed, nil
 }
 
-// satisfiesPackage reports whether a recorded package already reflects the
-// desired manifest and was not cleaned up by a reset.
+// satisfiesPackage reports whether a recorded package was completely
+// installed, already reflects the desired manifest, and was not cleaned up by
+// a reset.
 func satisfiesPackage(recorded, desired distribution.InstalledPackage) bool {
-	return recorded.Fingerprint == desired.Fingerprint && !recorded.CleanupDone
+	return recorded.IsInstalled() && recorded.Fingerprint == desired.Fingerprint && !recorded.CleanupDone
 }
 
 // installedPackages returns the packages recorded for this target, keyed by

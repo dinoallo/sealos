@@ -34,8 +34,16 @@ const (
 	DefaultPackageStateDir = "/var/lib/sealos/package-state"
 	PackageStateSchema     = 1
 
-	PackageStatusInstalled = "installed"
-	PackageStatusAdopted   = "adopted"
+	// PackageStatusInstalled and PackageStatusAdopted describe packages that
+	// are on the target. The remaining statuses record the progress of an
+	// installation that has not completed yet: planned packages were never
+	// executed, installing packages are being executed, and failed packages
+	// returned an error and may have left partial state on the target.
+	PackageStatusInstalled  = "installed"
+	PackageStatusAdopted    = "adopted"
+	PackageStatusPlanned    = "planned"
+	PackageStatusInstalling = "installing"
+	PackageStatusFailed     = "failed"
 
 	TransactionPending   = "pending"
 	TransactionApplying  = "applying"
@@ -50,8 +58,9 @@ type CleanupHook struct {
 	Artifact string `json:"artifact"`
 }
 
-// InstalledPackage describes the package artifact recorded by the package
-// manager after a successful installation or explicit adoption.
+// InstalledPackage describes one package of a target. Its status tells
+// whether the package is on the target or whether an installation attempt is
+// still in progress; Error holds the failure of the last attempt.
 type InstalledPackage struct {
 	Name        string       `json:"name"`
 	Version     string       `json:"version"`
@@ -62,6 +71,7 @@ type InstalledPackage struct {
 	CleanupDone bool         `json:"cleanupDone,omitempty"`
 	Mode        ResolveMode  `json:"mode,omitempty"`
 	Status      string       `json:"status"`
+	Error       string       `json:"error,omitempty"`
 	InstalledAt time.Time    `json:"installedAt"`
 }
 
@@ -78,6 +88,31 @@ type TargetMetadata struct {
 
 func (p InstalledPackage) Ref() string {
 	return p.Name + "@" + p.Version
+}
+
+// IsInstalled reports whether the package reached a completed installation or
+// an explicit adoption. State written before statuses were tracked has an
+// empty status and is treated as installed.
+func (p InstalledPackage) IsInstalled() bool {
+	switch p.Status {
+	case "", PackageStatusInstalled, PackageStatusAdopted:
+		return true
+	default:
+		return false
+	}
+}
+
+// HasStarted reports whether an init of the package was executed on the
+// target. Planned packages were never executed.
+func (p InstalledPackage) HasStarted() bool {
+	return p.Status != PackageStatusPlanned
+}
+
+// IsIncomplete reports whether an installation attempt started but did not
+// complete and the target was not reset afterwards, so the target may hold
+// partial state of this package.
+func (p InstalledPackage) IsIncomplete() bool {
+	return !p.IsInstalled() && p.HasStarted() && !p.CleanupDone
 }
 
 // NewInstalledPackage creates state for a package. Dependencies must be the

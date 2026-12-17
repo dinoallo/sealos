@@ -60,7 +60,7 @@ func TestRunDistributionPackageUsesPackageLifecycleForInitImages(t *testing.T) {
 	cfg.User = "root"
 	installer := Installer{Config: cfg, Runner: runner, Stdout: io.Discard}
 
-	require.NoError(t, installer.runDistributionPackage(context.Background(), "ghcr.io/example/demo:v1", map[string]string{"DEMO": "on"}))
+	require.NoError(t, installer.runDistributionPackage(context.Background(), "demo", "ghcr.io/example/demo:v1", map[string]string{"DEMO": "on"}))
 	require.Len(t, runner.commands, 3)
 	require.Equal(t, "sealos pull -q ghcr.io/example/demo:v1", runner.commands[0])
 	require.Contains(t, runner.commands[1], "sealos run --package --force ghcr.io/example/demo:v1")
@@ -75,7 +75,7 @@ func TestRunDistributionPackageRunsImageCommandWithoutInitLabel(t *testing.T) {
 	cfg.User = "root"
 	installer := Installer{Config: cfg, Runner: runner, Stdout: io.Discard}
 
-	require.NoError(t, installer.runDistributionPackage(context.Background(), "ghcr.io/example/demo:v1", nil))
+	require.NoError(t, installer.runDistributionPackage(context.Background(), "demo", "ghcr.io/example/demo:v1", nil))
 	require.Len(t, runner.commands, 3)
 	require.Contains(t, runner.commands[1], "sealos run --force ghcr.io/example/demo:v1")
 	require.NotContains(t, runner.commands[1], "--package")
@@ -540,4 +540,34 @@ func (r *cleanupMetadataRunner) Output(_ context.Context, command Command) ([]by
 		return []byte(`{"OCIv1":{"Config":{"Labels":{"sealos.io/package-clean":"/opt/package-clean.sh"}}}}`), nil
 	}
 	return []byte(`[{"mountPoint":"` + r.mountPoint + `"}]`), nil
+}
+
+func TestInstallIncrementalPackageRefusesIncompleteInitUnlessRetryFailed(t *testing.T) {
+	cfg := DefaultConfig()
+	cfg.Masters = "192.0.2.10"
+	cfg.User = "root"
+	cfg.StateDir = t.TempDir()
+	item := distribution.ResolvedPackage{
+		Package: distribution.Package{Name: "demo", Version: "v1.0.0"},
+		Image:   "ghcr.io/example/demo:v1.0.0",
+	}
+	store, err := distribution.NewStateStore(cfg.StateDir, cfg.ClusterName)
+	require.NoError(t, err)
+	failed := distribution.NewInstalledPackage(item.Package, item.Image, distribution.ResolveRemote, distribution.PackageStatusFailed)
+	require.NoError(t, store.Save(&distribution.State{Packages: []distribution.InstalledPackage{failed}}))
+	runner := &recordingRunner{inspect: `{"OCIv1":{"Config":{"Labels":{"init":"bash opt/sealos/package-init.sh"}}}}`}
+
+	installer := Installer{Config: cfg, Runner: runner, Stdout: io.Discard}
+	err = installer.InstallIncrementalPackage(context.Background(), item)
+	require.ErrorContains(t, err, "--retry-failed")
+	for _, command := range runner.commands {
+		require.NotContains(t, command, "sealos run", "the incomplete init must not run without --retry-failed")
+	}
+
+	cfg.RetryFailed = true
+	runner = &recordingRunner{inspect: `{"OCIv1":{"Config":{"Labels":{"init":"bash opt/sealos/package-init.sh"}}}}`}
+	installer = Installer{Config: cfg, Runner: runner, Stdout: io.Discard}
+	require.NoError(t, installer.InstallIncrementalPackage(context.Background(), item))
+	require.Len(t, runner.commands, 3)
+	require.Contains(t, runner.commands[1], "sealos run --package --force ghcr.io/example/demo:v1.0.0")
 }

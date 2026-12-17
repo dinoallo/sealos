@@ -34,8 +34,10 @@ import (
 	"strings"
 	"time"
 
+	"github.com/labring/sealos/pkg/clusterfile"
 	"github.com/labring/sealos/pkg/constants"
 	"github.com/labring/sealos/pkg/distribution"
+	v2 "github.com/labring/sealos/pkg/types/v1beta1"
 	"sigs.k8s.io/yaml"
 )
 
@@ -176,6 +178,7 @@ type Config struct {
 	EnableACME  bool
 	Proxy       bool
 	DryRun      bool
+	RetryFailed bool
 	ConfigDir   string
 	WaitTimeout time.Duration
 }
@@ -241,6 +244,7 @@ type ConfigFile struct {
 	EnableACME               *bool            `json:"enableACME,omitempty" yaml:"enableACME,omitempty"`
 	Proxy                    *bool            `json:"proxy,omitempty" yaml:"proxy,omitempty"`
 	DryRun                   *bool            `json:"dryRun,omitempty" yaml:"dryRun,omitempty"`
+	RetryFailed              *bool            `json:"retryFailed,omitempty" yaml:"retryFailed,omitempty"`
 	ConfigDir                *string          `json:"configDir,omitempty" yaml:"configDir,omitempty"`
 	WaitTimeout              *configDuration  `json:"waitTimeout,omitempty" yaml:"waitTimeout,omitempty"`
 }
@@ -337,6 +341,7 @@ func (f ConfigFile) Apply(cfg *Config, overridden map[string]bool) map[string]bo
 	setBool("enableACME", f.EnableACME, &cfg.EnableACME)
 	setBool("proxy", f.Proxy, &cfg.Proxy)
 	setBool("dryRun", f.DryRun, &cfg.DryRun)
+	setBool("retryFailed", f.RetryFailed, &cfg.RetryFailed)
 	setString("configDir", f.ConfigDir, &cfg.ConfigDir)
 	if f.WaitTimeout != nil && !provided["waitTimeout"] {
 		cfg.WaitTimeout = time.Duration(*f.WaitTimeout)
@@ -469,6 +474,7 @@ func ConfigFromEnv(lookup func(string) (string, bool)) Config {
 	setInt("SEALOS_V2_MAX_POD", &cfg.MaxPods)
 	setBool("SEALOS_V2_PROXY", &cfg.Proxy)
 	setBool("SEALOS_V2_DRY_RUN", &cfg.DryRun)
+	setBool("SEALOS_V2_RETRY_FAILED", &cfg.RetryFailed)
 	setBool("SEALOS_V2_ENABLE_ACME", &cfg.EnableACME)
 	return cfg
 }
@@ -610,15 +616,22 @@ func ValidateManifest(manifest *distribution.Manifest, options distribution.Reso
 }
 
 func ResolveImagesWithOptions(manifest *distribution.Manifest, options distribution.ResolveOptions) (Images, []distribution.BuildPlan, error) {
+	images, _, plans, err := resolveImagesWithPackages(manifest, options)
+	return images, plans, err
+}
+
+// resolveImagesWithPackages also returns the resolved packages so callers can
+// map the executed images back to the packages that own them.
+func resolveImagesWithPackages(manifest *distribution.Manifest, options distribution.ResolveOptions) (Images, []distribution.ResolvedPackage, []distribution.BuildPlan, error) {
 	if manifest == nil {
-		return Images{}, nil, errors.New("distribution manifest is nil")
+		return Images{}, nil, nil, errors.New("distribution manifest is nil")
 	}
 	if manifest.Name != "cloud" {
-		return Images{}, nil, fmt.Errorf("distribution %s is not supported by the cloud installer", manifest.Ref())
+		return Images{}, nil, nil, fmt.Errorf("distribution %s is not supported by the cloud installer", manifest.Ref())
 	}
 	resolved, err := distribution.ResolvePackages(manifest, options)
 	if err != nil {
-		return Images{}, nil, err
+		return Images{}, nil, nil, err
 	}
 
 	var images Images
@@ -645,7 +658,7 @@ func ResolveImagesWithOptions(manifest *distribution.Manifest, options distribut
 	for _, item := range resolved {
 		name := item.Package.Name
 		if _, exists := byName[name]; exists {
-			return Images{}, nil, fmt.Errorf("distribution %s contains duplicate package name %q", manifest.Ref(), name)
+			return Images{}, nil, nil, fmt.Errorf("distribution %s contains duplicate package name %q", manifest.Ref(), name)
 		}
 		byName[name] = item
 	}
@@ -659,7 +672,7 @@ func ResolveImagesWithOptions(manifest *distribution.Manifest, options distribut
 	for _, item := range assign {
 		image, err := get(item.name)
 		if err != nil {
-			return Images{}, nil, err
+			return Images{}, nil, nil, err
 		}
 		*item.target = image
 	}
@@ -669,7 +682,7 @@ func ResolveImagesWithOptions(manifest *distribution.Manifest, options distribut
 			plans = append(plans, *item.Build)
 		}
 	}
-	return images, plans, nil
+	return images, resolved, plans, nil
 }
 
 // rewriteProxyImage routes ghcr.io images through the docker proxy.
@@ -805,6 +818,7 @@ type Installer struct {
 	Stdout       io.Writer
 	Log          io.Writer
 	cleanupHooks map[string]cleanupHookArtifact
+	journal      *installJournal
 }
 
 type cleanupHookArtifact struct {
@@ -953,13 +967,23 @@ func (i *Installer) Install(ctx context.Context, manifest *distribution.Manifest
 	if _, err := os.Stat(workDir); errors.Is(err, os.ErrNotExist) {
 		workDir = os.TempDir()
 	}
+	// The target and the package plan are recorded before anything runs, so a
+	// failed installation can be reset and resumed.
+	unlock, err := i.beginInstall(ctx, manifest)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	if i.journal != nil {
+		defer func() { i.journal = nil }()
+	}
 	if manifest != nil && manifest.Name != "cloud" {
 		if err := i.installBootstrap(ctx, manifest, workDir); err != nil {
 			return err
 		}
-		return i.recordInstalledState(ctx, manifest)
+		return i.finishInstall(ctx, manifest)
 	}
-	images, buildPlans, err := ResolveImagesWithOptions(manifest, distribution.ResolveOptions{
+	images, resolved, buildPlans, err := resolveImagesWithPackages(manifest, distribution.ResolveOptions{
 		Mode:          i.Config.PackageMode,
 		SourceRoot:    i.Config.SourceRoot,
 		BuildCacheDir: i.Config.BuildCache,
@@ -1001,7 +1025,11 @@ func (i *Installer) Install(ctx context.Context, manifest *distribution.Manifest
 
 	if i.Config.Proxy && i.Config.PackageMode == distribution.ResolveRemote {
 		images = images.RewriteProxy()
+		for index := range resolved {
+			resolved[index].Image = rewriteProxyImage(resolved[index].Image)
+		}
 	}
+	i.indexPackages(resolved)
 	installed, ready := i.clusterStatus(ctx)
 	ciliumReady := installed && i.ciliumStatus(ctx)
 	i.info("Starting Sealos Cloud installation for %s", manifest.Ref())
@@ -1020,21 +1048,21 @@ func (i *Installer) Install(ctx context.Context, manifest *distribution.Manifest
 		if err := i.prepareClusterBootstrap(ctx); err != nil {
 			return err
 		}
-		if err := i.run(ctx, i.kubernetesCommand(images.Kubernetes)); err != nil {
+		if err := i.runJournaled(ctx, images.Kubernetes, i.kubernetesCommand(images.Kubernetes)); err != nil {
 			return err
 		}
 	}
 	if err := i.ensureServiceNodePortRange(ctx); err != nil {
 		return err
 	}
-	if err := i.run(ctx, i.runImage(images.Helm)); err != nil {
+	if err := i.runJournaled(ctx, images.Helm, i.runImage(images.Helm)); err != nil {
 		return err
 	}
 	if err := i.prepareCloudRuntimeConfig(ctx); err != nil {
 		return err
 	}
 	if !ciliumReady {
-		if err := i.run(ctx, i.ciliumCommand(images.Cilium)); err != nil {
+		if err := i.runJournaled(ctx, images.Cilium, i.ciliumCommand(images.Cilium)); err != nil {
 			return err
 		}
 		if !i.Config.DryRun {
@@ -1057,11 +1085,11 @@ func (i *Installer) Install(ctx context.Context, manifest *distribution.Manifest
 		i.imageWithEnvs(images.Higress, map[string]string{"SEALOS_CLOUD_PORT": strconv.Itoa(int(i.Config.CloudPort)), "SEALOS_CLOUD_DOMAIN": i.Config.CloudDomain}),
 		i.runImage(images.KubeBlocks),
 	} {
-		if err := i.run(ctx, command); err != nil {
+		if err := i.runJournaled(ctx, commandImage(command), command); err != nil {
 			return err
 		}
 	}
-	if err := i.run(ctx, i.imageWithEnvs(images.Cloud, map[string]string{
+	if err := i.runJournaled(ctx, images.Cloud, i.imageWithEnvs(images.Cloud, map[string]string{
 		"SEALOS_CLOUD_DIR":    i.Config.ConfigDir,
 		"SEALOS_CLOUD_DOMAIN": i.Config.CloudDomain,
 		"SEALOS_CLOUD_PORT":   strconv.Itoa(int(i.Config.CloudPort)),
@@ -1079,7 +1107,7 @@ func (i *Installer) Install(ctx context.Context, manifest *distribution.Manifest
 	default:
 		certEnv["SEALOS_CLOUD_CERT_MODE"] = "self-signed"
 	}
-	if err := i.run(ctx, i.imageWithEnvs(images.Certs, certEnv)); err != nil {
+	if err := i.runJournaled(ctx, images.Certs, i.imageWithEnvs(images.Certs, certEnv)); err != nil {
 		return err
 	}
 
@@ -1090,10 +1118,10 @@ func (i *Installer) Install(ctx context.Context, manifest *distribution.Manifest
 	if err := i.runCloud(ctx, images, cloudConfig); err != nil {
 		return err
 	}
-	if err := i.run(ctx, i.runImage(images.Finish)); err != nil {
+	if err := i.runJournaled(ctx, images.Finish, i.runImage(images.Finish)); err != nil {
 		return err
 	}
-	return i.recordInstalledState(ctx, manifest)
+	return i.finishInstall(ctx, manifest)
 }
 
 // Reset executes package-owned cleanup hooks in reverse dependency order. A
@@ -1223,6 +1251,7 @@ func (i *Installer) installBootstrap(ctx context.Context, manifest *distribution
 			resolved[index].Image = rewriteProxyImage(resolved[index].Image)
 		}
 	}
+	i.indexPackages(resolved)
 	buildPlans := make([]distribution.BuildPlan, 0, len(resolved))
 	images := make(map[string]string, len(resolved))
 	for _, item := range resolved {
@@ -1294,12 +1323,22 @@ func (i *Installer) installBootstrap(ctx context.Context, manifest *distribution
 		if err != nil {
 			return err
 		}
+		if err := i.startPackage(kubernetesImage); err != nil {
+			return err
+		}
+		var initErr error
 		if packageImage {
 			if err := i.run(ctx, i.kubernetesPackageCommand(kubernetesImage)); err != nil {
-				return fmt.Errorf("initialize Kubernetes package %s: %w", kubernetesImage, err)
+				initErr = fmt.Errorf("initialize Kubernetes package %s: %w", kubernetesImage, err)
 			}
 		}
-		if err := i.run(ctx, i.kubernetesCommand(kubernetesImage)); err != nil {
+		if initErr == nil {
+			initErr = i.run(ctx, i.kubernetesCommand(kubernetesImage))
+		}
+		if initErr != nil {
+			return i.failPackage(kubernetesImage, initErr)
+		}
+		if err := i.donePackage(kubernetesImage); err != nil {
 			return err
 		}
 	}
@@ -1330,7 +1369,7 @@ func (i *Installer) installBootstrap(ctx context.Context, manifest *distribution
 		if packageImage {
 			command = i.ciliumPackageCommand(ciliumImage)
 		}
-		if err := i.run(ctx, command); err != nil {
+		if err := i.runJournaled(ctx, ciliumImage, command); err != nil {
 			return err
 		}
 		if !i.Config.DryRun {
@@ -1414,7 +1453,7 @@ func (i *Installer) installPackageDependencies(ctx context.Context, resolved []d
 		return nil, err
 	}
 	delete(needed, target)
-	installed, err := i.installedPackages()
+	installed, err := i.recordedPackagesByName()
 	if err != nil {
 		return nil, err
 	}
@@ -1425,12 +1464,16 @@ func (i *Installer) installPackageDependencies(ctx context.Context, resolved []d
 		if item.Package.Name == "cilium" {
 			return nil, fmt.Errorf("package %s cannot be a Kubernetes prerequisite", item.Package.Ref())
 		}
-		if recorded, ok := installed[item.Package.Name]; ok && satisfiesPackage(recorded, distribution.InstalledPackage{Fingerprint: item.Package.Fingerprint()}) {
+		recorded, found := installed[item.Package.Name]
+		if found && satisfiesPackage(recorded, distribution.InstalledPackage{Fingerprint: item.Package.Fingerprint()}) {
 			// Infrastructure inits rewrite systemd units and reload the manager.
 			// Re-running them on an already installed target is redundant and
 			// has been observed to crash PID 1 on Ubuntu 24.04 (systemd 255).
 			i.info("Skipping package dependency %s: already installed", item.Package.Ref())
 			continue
+		}
+		if err := i.retryIncompleteInit(recorded, found); err != nil {
+			return nil, err
 		}
 		if err := i.runPackage(ctx, i.systemPackageCommand(item.Image)); err != nil {
 			return nil, fmt.Errorf("install package dependency %s: %w", item.Package.Ref(), err)
@@ -1583,12 +1626,25 @@ func (i *Installer) installDistributionPackages(ctx context.Context, resolved []
 		}
 	}
 
+	installed, err := i.recordedPackagesByName()
+	if err != nil {
+		return err
+	}
 	for _, item := range resolved {
 		name := item.Package.Name
 		if name == "kubernetes" || name == "cilium" || isCloudPackage(name) {
 			continue
 		}
 		if preinstalled[item.Package.Ref()] {
+			continue
+		}
+		if recorded, ok := installed[name]; ok && satisfiesPackage(recorded, distribution.InstalledPackage{Fingerprint: item.Package.Fingerprint()}) {
+			i.info("Skipping package %s: already installed", item.Package.Ref())
+			if name == "sealos-oss" {
+				if err := i.waitForConfigMap(ctx, "sealos-config", "sealos-system"); err != nil {
+					return err
+				}
+			}
 			continue
 		}
 		env := map[string]string{}
@@ -1598,7 +1654,7 @@ func (i *Installer) installDistributionPackages(ctx context.Context, resolved []
 		if name == "openebs" {
 			maps.Copy(env, openebsPackageEnv(i.Config))
 		}
-		if err := i.runDistributionPackage(ctx, item.Image, env); err != nil {
+		if err := i.runDistributionPackage(ctx, name, item.Image, env); err != nil {
 			return fmt.Errorf("install package %s: %w", item.Package.Ref(), err)
 		}
 		if name == "sealos-oss" {
@@ -1864,11 +1920,14 @@ func (i *Installer) runPulledPackage(ctx context.Context, command Command) error
 	if err := i.capturePackageCleanupHook(ctx, image); err != nil {
 		return err
 	}
-	if err := i.run(ctx, command); err != nil {
+	if err := i.startPackage(image); err != nil {
 		return err
 	}
+	if err := i.run(ctx, command); err != nil {
+		return i.failPackage(image, err)
+	}
 	i.cleanupImage(ctx, image)
-	return nil
+	return i.donePackage(image)
 }
 
 func (i *Installer) cleanupImage(ctx context.Context, image string) {
@@ -1896,9 +1955,10 @@ func (i *Installer) clusterStatus(ctx context.Context) (bool, bool) {
 }
 
 // prepareClusterBootstrap prevents a failed distribution installation from
-// reusing a local Clusterfile after the target was reset. Sealos decides
-// between create and install from that local file, while distribution install
-// determines the real state from the target's Kubernetes files.
+// reusing a local Clusterfile after the target was reset, and from resuming a
+// failed initialization on a control plane that cannot be resumed. Sealos
+// decides between create and install from that local file, while distribution
+// install determines the real state from the target's Kubernetes files.
 func (i *Installer) prepareClusterBootstrap(ctx context.Context) error {
 	if i.Config.DryRun || strings.TrimSpace(i.Config.Masters) == "" {
 		return nil
@@ -1916,9 +1976,9 @@ func (i *Installer) prepareClusterBootstrap(ctx context.Context) error {
 	}
 	switch state {
 	case "initialized":
-		return nil
+		return i.rejectFailedClusterBootstrap()
 	case "partial":
-		return fmt.Errorf("remote Kubernetes state for cluster %q is incomplete; clean the target before retrying", i.Config.ClusterName)
+		return fmt.Errorf("remote Kubernetes state for cluster %q is incomplete; run `sealos distribution reset` before retrying", i.Config.ClusterName)
 	case "absent":
 		backup := fmt.Sprintf("%s.stale-%d", clusterDir, time.Now().UnixNano())
 		if err := os.Rename(clusterDir, backup); err != nil {
@@ -1929,6 +1989,23 @@ func (i *Installer) prepareClusterBootstrap(ctx context.Context) error {
 	default:
 		return fmt.Errorf("remote Kubernetes state check returned unexpected result %q", state)
 	}
+}
+
+// rejectFailedClusterBootstrap refuses to resume a failed cluster
+// initialization when the control plane files exist but the Kubernetes API is
+// not reachable. kubeadm init cannot be resumed on the partial state, and the
+// local ClusterFailed Clusterfile would only make sealos run reject the
+// cluster with a less actionable error.
+func (i *Installer) rejectFailedClusterBootstrap() error {
+	cf := clusterfile.NewClusterFile(constants.Clusterfile(i.Config.ClusterName))
+	if err := cf.Process(); err != nil {
+		return nil
+	}
+	cluster := cf.GetCluster()
+	if cluster == nil || (cluster.Status.Phase != v2.ClusterFailed && cluster.Status.Phase != v2.ClusterInProcess) {
+		return nil
+	}
+	return fmt.Errorf("Kubernetes control plane files exist on the master but the Kubernetes API is not reachable and cluster %q is in phase %s; kubeadm init cannot be resumed on a partially initialized control plane. Run `sealos distribution reset` and retry", i.Config.ClusterName, cluster.Status.Phase)
 }
 
 func (i *Installer) remoteKubernetesState(ctx context.Context) (string, error) {

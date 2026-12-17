@@ -205,6 +205,9 @@ func printInstalledPackageSummary(cmd *cobra.Command, cfg cloudinstall.Config) {
 	fmt.Fprintf(cmd.OutOrStdout(), "Recorded packages for %s (target %s):\n", state.Distribution, store.TargetID)
 	for _, pkg := range state.Packages {
 		fmt.Fprintf(cmd.OutOrStdout(), "  %s %s\n", pkg.Ref(), pkg.Status)
+		if pkg.Error != "" {
+			fmt.Fprintf(cmd.OutOrStdout(), "    error: %s\n", pkg.Error)
+		}
 	}
 }
 
@@ -267,6 +270,7 @@ func addDistributionInstallerFlags(cmd *cobra.Command, cfg *cloudinstall.Config,
 	flags.BoolVar(&cfg.EnableACME, "enable-acme", cfg.EnableACME, "use ACME DNS certificates")
 	flags.BoolVar(&cfg.Proxy, "proxy", cfg.Proxy, "rewrite ghcr.io images through the proxy")
 	flags.BoolVar(&cfg.DryRun, "dry-run", cfg.DryRun, "print the installation commands without executing them")
+	flags.BoolVar(&cfg.RetryFailed, "retry-failed", cfg.RetryFailed, "re-run package inits that did not complete in a previous attempt; their hooks rewrite systemd units on a partially initialized target")
 	flags.StringVar(&cfg.ConfigDir, "config-dir", cfg.ConfigDir, "local directory for installer logs")
 	flags.DurationVar(&cfg.WaitTimeout, "wait-timeout", cfg.WaitTimeout, "maximum time to wait for cluster resources")
 }
@@ -306,6 +310,7 @@ func distributionConfigOverrides(cmd *cobra.Command) map[string]bool {
 		"enable-acme":               "enableACME",
 		"proxy":                     "proxy",
 		"dry-run":                   "dryRun",
+		"retry-failed":              "retryFailed",
 		"config-dir":                "configDir",
 		"wait-timeout":              "waitTimeout",
 	}
@@ -661,11 +666,15 @@ func applyDistributionUpdate(cmd *cobra.Command, cfg cloudinstall.Config, ref st
 	if log != nil {
 		defer log.Close()
 	}
+	// Record every package as installing before its init runs so a failed
+	// update leaves state that reset can act on.
+	installer.Journal(store, state)
 	for index, change := range actionable {
 		item := *change.Desired
+		installer.Track(item)
 		alreadyInstalled := false
 		for _, installed := range state.Packages {
-			if installed.Name == item.Package.Name && installed.Fingerprint == item.Package.Fingerprint() {
+			if installed.Name == item.Package.Name && installed.Fingerprint == item.Package.Fingerprint() && installed.IsInstalled() {
 				alreadyInstalled = true
 				break
 			}
@@ -1040,6 +1049,9 @@ func newDistributionStatusCmd() *cobra.Command {
 			fmt.Fprintf(cmd.OutOrStdout(), "cluster: %s\ntarget: %s\ndistribution: %s\nmanifest: %s\nmasters: %s\nnodes: %s\n", state.Target.Cluster, store.TargetID, state.Distribution, state.ManifestFingerprint, state.Target.Masters, state.Target.Nodes)
 			for _, pkg := range state.Packages {
 				fmt.Fprintf(cmd.OutOrStdout(), "%s %s\n", pkg.Ref(), pkg.Status)
+				if pkg.Error != "" {
+					fmt.Fprintf(cmd.OutOrStdout(), "  error: %s\n", pkg.Error)
+				}
 			}
 			return nil
 		},

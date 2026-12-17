@@ -28,6 +28,10 @@ const (
 	ChangeUnchanged ChangeKind = "unchanged"
 	ChangeOrphan    ChangeKind = "orphan"
 	ChangeBlocked   ChangeKind = "blocked"
+
+	// ChangeReasonIncomplete marks a desired package whose previous
+	// installation attempt did not complete.
+	ChangeReasonIncomplete = "previous installation did not complete"
 )
 
 type PackageChange struct {
@@ -70,6 +74,12 @@ func Compare(manifest *Manifest, resolved []ResolvedPackage, state *State, targe
 			continue
 		}
 		if installedPackage.Fingerprint == item.Package.Fingerprint() {
+			if !installedPackage.IsInstalled() {
+				// An attempt that did not complete has to be installed again,
+				// never reported as unchanged.
+				changes = append(changes, PackageChange{Kind: ChangeAdded, Desired: &item, Installed: installedPackage, Reason: ChangeReasonIncomplete})
+				continue
+			}
 			changes = append(changes, PackageChange{Kind: ChangeUnchanged, Desired: &item, Installed: installedPackage})
 			continue
 		}

@@ -136,15 +136,25 @@ would allow one package to overwrite another package's cleanup behavior.
 
 1. Resolve or build the package image using the selected package mode.
 2. Inspect the image metadata for `sealos.io/package-clean`.
-3. If the label is absent, record the package normally.
-4. If the label is present, validate the path and extract the script before the
+3. If the label is present, validate the path and extract the script before the
    package image is removed from local storage.
-5. Store the extracted script as a package-state artifact associated with the
-   installed package.
+4. Store the extracted script as a package-state artifact associated with the
+   package, and record the package as `installing`, before its init runs.
+5. Record the package as `installed` when its init succeeds, or as `failed`
+   with the error when it does not.
 
 Persisting the script is required for local-source packages. A locally built
    image may be removed after installation and may not be available from a
    remote registry when the cluster is reset.
+
+The installation is journaled. Before any package runs, the target and the
+full package plan are written to package state with every package marked
+`planned`. A package therefore always has a record once its init has started,
+which is what makes a failed installation resettable. Completed packages keep
+their record when the installation is re-run and are skipped; packages whose
+init did not complete are run again only when the user opts in with
+`--retry-failed`, because re-running an infrastructure init on a partially
+initialized target has been observed to crash PID 1 on Ubuntu 24.04.
 
 ### Reset
 
@@ -165,9 +175,13 @@ The package state schema gains optional cleanup metadata for each installed
 package. The metadata identifies the cleanup artifact and its script path; it
 does not store credentials.
 
-Missing cleanup metadata means that the package has no package cleanup hook. If
-reset fails, both the state file and unexecuted cleanup artifacts remain
-available for a retry.
+Missing cleanup metadata means that the package has no package cleanup hook.
+Package state also covers installations that did not complete: a package is
+`planned` before its init runs, `installing` while it runs, and `installed` or
+`failed` afterwards. Reset skips packages without a cleanup artifact, which
+includes every package whose init never ran, and runs the hooks of the others
+regardless of their status. If reset fails, both the state file and unexecuted
+cleanup artifacts remain available for a retry.
 
 ## Failure Handling
 

@@ -50,3 +50,29 @@ func TestCompareReportsUnchangedByPackageFingerprint(t *testing.T) {
 	require.Len(t, diff.ByKind(ChangeUnchanged), 1)
 	require.Empty(t, diff.ByKind(ChangeChanged))
 }
+
+func TestCompareReportsIncompletePackageAsAdded(t *testing.T) {
+	pkg := Package{Name: "demo", Version: "v1"}
+	desired := ResolvedPackage{Package: pkg, Image: "ghcr.io/example/demo:v1"}
+	for _, status := range []string{PackageStatusPlanned, PackageStatusInstalling, PackageStatusFailed} {
+		incomplete := NewInstalledPackage(pkg, desired.Image, ResolveRemote, status)
+		incomplete.Error = "boom"
+		state := &State{TargetID: "target", Packages: []InstalledPackage{incomplete}}
+		diff, err := Compare(&Manifest{Name: "cloud", Version: "v1"}, []ResolvedPackage{desired}, state, "target")
+		require.NoError(t, err, status)
+		require.Empty(t, diff.ByKind(ChangeUnchanged), status)
+		added := diff.ByKind(ChangeAdded)
+		require.Len(t, added, 1, status)
+		require.Equal(t, ChangeReasonIncomplete, added[0].Reason, status)
+		require.Equal(t, "demo@v1", added[0].Installed.Ref(), status)
+	}
+
+	// A package that was installed and only lacks completion bookkeeping is
+	// not incomplete, and neither is an old state without statuses.
+	for _, status := range []string{PackageStatusInstalled, PackageStatusAdopted, ""} {
+		state := &State{TargetID: "target", Packages: []InstalledPackage{{Name: "demo", Version: "v1", Fingerprint: pkg.Fingerprint(), Status: status}}}
+		diff, err := Compare(&Manifest{Name: "cloud", Version: "v1"}, []ResolvedPackage{desired}, state, "target")
+		require.NoError(t, err, status)
+		require.Len(t, diff.ByKind(ChangeUnchanged), 1, status)
+	}
+}
