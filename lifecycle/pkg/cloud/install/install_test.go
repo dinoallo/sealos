@@ -550,6 +550,67 @@ func TestInstallBootstrapsNonCloudDistributionSelectsManifestCiliumByDefault(t *
 	require.Contains(t, output.String(), "sealos run --force registry.example/cilium:v1.17.1")
 }
 
+// The bootstrap runs Cilium right after Kubernetes and before the generic
+// add-on loop, so a package Cilium depends on (the helm package, which
+// provides the CLI its init hook runs) has to be installed before it and must
+// not run a second time in the add-on loop.
+func TestInstallBootstrapsNonCloudDistributionRunsCiliumDependenciesBeforeCilium(t *testing.T) {
+	cfg := DefaultConfig()
+	cfg.Masters = "192.0.2.10:22"
+	cfg.CloudDomain = "cloud.example.com"
+	cfg.DryRun = true
+	manifest := &distribution.Manifest{
+		Name:    "platform",
+		Version: "v0.1.0",
+		Packages: []distribution.DistributionPackage{
+			{Ref: "kubernetes@v1.28.15", Remote: &distribution.Remote{Image: "registry.example/kubernetes:v1.28.15"}},
+			{Ref: "helm@v3.16.2", Remote: &distribution.Remote{Image: "registry.example/helm:v3.16.2"}, DependsOn: []distribution.PackageDependency{}},
+			{Ref: "cilium@v1.17.1", Remote: &distribution.Remote{Image: "registry.example/cilium:v1.17.1"}, DependsOn: []distribution.PackageDependency{
+				{Slot: "kubernetes", Version: ">=v1.28 <v2"},
+				{Slot: "helm", Version: ">=v3.16 <v4"},
+			}},
+			{Ref: "cert-manager@v1.19.1", Remote: &distribution.Remote{Image: "registry.example/cert-manager:v1.19.1"}, DependsOn: []distribution.PackageDependency{
+				{Slot: "kubernetes", Version: ">=v1.28 <v2"},
+				{Slot: "cilium", Version: ">=v1.17 <v2"},
+				{Slot: "helm", Version: ">=v3.16 <v4"},
+			}},
+		},
+	}
+	var output bytes.Buffer
+	installer := Installer{Config: cfg, Runner: noopRunner{}, Stdout: &output}
+	require.NoError(t, installer.Install(context.Background(), manifest))
+
+	out := output.String()
+	const helmCommand = "sealos run --force registry.example/helm:v3.16.2"
+	helm := strings.Index(out, helmCommand)
+	cilium := strings.Index(out, "sealos run --force registry.example/cilium:v1.17.1")
+	require.NotEqual(t, -1, helm, "helm package was not installed")
+	require.NotEqual(t, -1, cilium, "cilium package was not installed")
+	require.Less(t, helm, cilium, "helm must be installed before the Cilium hook that uses it")
+	require.Equal(t, 1, strings.Count(out, helmCommand), "the add-on loop ran helm a second time")
+	require.Contains(t, out, "sealos run --force registry.example/cert-manager:v1.19.1")
+}
+
+func TestPackageDependencyClosure(t *testing.T) {
+	resolved := []distribution.ResolvedPackage{
+		{Package: distribution.Package{Name: "containerd", Version: "v1"}},
+		{Package: distribution.Package{Name: "kubernetes", Version: "v1.28.15"}, Dependencies: []string{"containerd@v1"}},
+		{Package: distribution.Package{Name: "helm", Version: "v3.16.2"}},
+		{Package: distribution.Package{Name: "cilium", Version: "v1.17.1"}, Dependencies: []string{"kubernetes@v1.28.15", "helm@v3.16.2"}},
+	}
+
+	needed, err := packageDependencyClosure(resolved, "cilium@v1.17.1")
+	require.NoError(t, err)
+	require.Equal(t, map[string]bool{
+		"kubernetes@v1.28.15": true,
+		"containerd@v1":       true,
+		"helm@v3.16.2":        true,
+	}, needed)
+
+	_, err = packageDependencyClosure(resolved, "cert-manager@v1.19.1")
+	require.ErrorContains(t, err, `distribution is missing package "cert-manager@v1.19.1"`)
+}
+
 func TestInstallRejectsIncompleteCloudPackageSet(t *testing.T) {
 	installer := Installer{Config: DefaultConfig()}
 	err := installer.installDistributionPackages(context.Background(), []distribution.ResolvedPackage{{

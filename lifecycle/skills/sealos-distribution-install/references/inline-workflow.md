@@ -31,12 +31,18 @@ distributionManifest:
     - ref: kubernetes@v1.28.15
       remote:
         image: ghcr.io/labring/sealos/kubernetes:v1.28.15
-    - ref: cilium@v1.17.1
-      remote:
-        image: ghcr.io/labring/sealos/cilium:v1.17.1
     - ref: helm@v3.16.2
       remote:
         image: ghcr.io/labring/sealos/helm:v3.16.2
+      dependsOn: []
+    - ref: cilium@v1.17.1
+      remote:
+        image: ghcr.io/labring/sealos/cilium:v1.17.1
+      dependsOn:
+        - slot: kubernetes
+          version: ">=v1.28 <v2"
+        - slot: helm
+          version: ">=v3.16 <v4"
 ```
 
 如果 package repository 提供 `distributions/<name>/<version>.yaml`，可以把它作为 `distributionManifest` 的内容来源；不要凭记忆拼凑 `cloud` 的 31 个 package。
@@ -95,7 +101,7 @@ sealos-cloud-database-service
 sealos-cloud-launchpad-service
 ```
 
-如果 `name` 不是 `cloud`，安装器走通用 distribution bootstrap：至少需要 `kubernetes` 和 `cilium`，其余 package 按解析顺序执行 `sealos run`。如果非 `cloud` distribution 包含 `sealos-cloud-desktop-frontend`，还会额外要求 `sealos-cloud-admission-webhook`、`sealos-cloud-node-controller` 和 `sealos-cloud-vlogs-service`。
+如果 `name` 不是 `cloud`，安装器走通用 distribution bootstrap：至少需要 `kubernetes` 和 `cilium`。顺序是先在所有节点安装 `kubernetes` 及其依赖（containerd、registry 等），再在 master 上安装 `cilium` 所依赖的其余 package（例如提供 Helm CLI 的 `helm` package），然后运行 `cilium`；其余 package 按解析顺序执行 `sealos run`。因此 `cilium` 依赖的 package 必须写进 `dependsOn`，否则 `cilium` 会先于它运行。如果非 `cloud` distribution 包含 `sealos-cloud-desktop-frontend`，还会额外要求 `sealos-cloud-admission-webhook`、`sealos-cloud-node-controller` 和 `sealos-cloud-vlogs-service`。
 
 ## 状态与验证
 

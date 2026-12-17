@@ -64,7 +64,7 @@
 | `remote Kubernetes state ... is incomplete; run sealos distribution reset before retrying` | 目标机残留不完整的 Kubernetes 状态 | 停止并报告；只有用户明确要求时才执行 reset |
 | `manifest unknown` / `not found`（拉取 package 镜像） | distribution 里引用的 tag 没有发布，例如只发布了 `<version>-amd64`，没有多架构的 `<version>` manifest list | 在 package 仓库补发 manifest list，或把 `remote.image` 指向已发布的 tag |
 | worker 上 `kube-sealos-lvscare` 一直 `ImagePullBackOff` | kubernetes package 没有随 `/registry` 附带 `sealos/lvscare` 镜像，worker 的 API Server VIP 依赖这个静态 Pod | 在 kubernetes package 的 `registry/docker` 里附带 lvscare 镜像；补齐前节点重启后 worker 会 NotReady |
-| `distribution reset` 报 `cleanup package cilium@<version>: ... exit status 1` | cilium agent 在每台节点把 cgroup2 bind mount 到 `/run/cilium/cgroupv2`，cilium package 的 cleanup hook 直接 `rm -rf /var/run/cilium`，遍历进 cgroup2 伪文件系统后 `Operation not permitted` 退出；hook 在这一行中断，后面的 CNI 配置和 helm 清理也不会执行 | hook 自身的输出会随错误一起打印；在每台 master/worker 上执行 `umount /run/cilium/cgroupv2`，再重新执行 `sealos distribution reset`，已完成的 package 会跳过、只续做未完成的。根治需要在 cilium package 的 cleanup hook 里先 umount |
+| `distribution reset` 报 `cleanup package cilium@<version>: ... exit status 1` | cilium agent 在每台节点把 cgroup2 bind mount 到 `/run/cilium/cgroupv2`，cilium package 的 cleanup hook 直接 `rm -rf /var/run/cilium`，遍历进 cgroup2 伪文件系统后 `Operation not permitted` 退出；hook 在这一行中断，后面的 CNI 配置清理也不会执行 | hook 自身的输出会随错误一起打印；在每台 master/worker 上执行 `umount /run/cilium/cgroupv2`，再重新执行 `sealos distribution reset`，已完成的 package 会跳过、只续做未完成的。根治需要在 cilium package 的 cleanup hook 里先 umount |
 | `wait ... timeout` / `context deadline exceeded` | 集群资源未在 `waitTimeout` 内就绪 | 检查节点、Pod、网络和日志；必要时增大 `--wait-timeout` 后重试 |
 | SSH 连接失败 | 用户、私钥、端口或目标地址不对 | 用 `ssh -o BatchMode=yes ... true` 验证；不要在报告里打印私钥内容 |
 

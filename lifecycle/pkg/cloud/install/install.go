@@ -1355,6 +1355,9 @@ func (i *Installer) installBootstrap(ctx context.Context, manifest *distribution
 	if err := i.prepareCloudRuntimeConfig(ctx); err != nil {
 		return err
 	}
+	if err := i.installCiliumDependencies(ctx, resolved, preinstalled); err != nil {
+		return err
+	}
 	if err := i.pullImage(ctx, ciliumImage, ""); err != nil {
 		return err
 	}
@@ -1413,10 +1416,8 @@ func (i *Installer) installBootstrap(ctx context.Context, manifest *distribution
 }
 
 func (i *Installer) installPackageDependencies(ctx context.Context, resolved []distribution.ResolvedPackage, targetName string) (map[string]bool, error) {
-	byRef := make(map[string]distribution.ResolvedPackage, len(resolved))
 	target := ""
 	for _, item := range resolved {
-		byRef[item.Package.Ref()] = item
 		if item.Package.Name == targetName {
 			if target != "" {
 				return nil, fmt.Errorf("distribution contains multiple %s packages", targetName)
@@ -1426,6 +1427,50 @@ func (i *Installer) installPackageDependencies(ctx context.Context, resolved []d
 	}
 	if target == "" {
 		return nil, fmt.Errorf("distribution is missing package %q", targetName)
+	}
+
+	needed, err := packageDependencyClosure(resolved, target)
+	if err != nil {
+		return nil, err
+	}
+	installed, err := i.recordedPackagesByName()
+	if err != nil {
+		return nil, err
+	}
+	for _, item := range resolved {
+		if !needed[item.Package.Ref()] {
+			continue
+		}
+		if item.Package.Name == "cilium" {
+			return nil, fmt.Errorf("package %s cannot be a Kubernetes prerequisite", item.Package.Ref())
+		}
+		recorded, found := installed[item.Package.Name]
+		if found && satisfiesPackage(recorded, distribution.InstalledPackage{Fingerprint: item.Package.Fingerprint()}) {
+			// Infrastructure inits rewrite systemd units and reload the manager.
+			// Re-running them on an already installed target is redundant and
+			// has been observed to crash PID 1 on Ubuntu 24.04 (systemd 255).
+			i.info("Skipping package dependency %s: already installed", item.Package.Ref())
+			continue
+		}
+		if err := i.retryIncompleteInit(recorded, found); err != nil {
+			return nil, err
+		}
+		if err := i.runPackage(ctx, i.systemPackageCommand(item.Image)); err != nil {
+			return nil, fmt.Errorf("install package dependency %s: %w", item.Package.Ref(), err)
+		}
+	}
+	return needed, nil
+}
+
+// packageDependencyClosure returns the transitive dependencies of target,
+// keyed by package ref. target itself is not part of the set.
+func packageDependencyClosure(resolved []distribution.ResolvedPackage, target string) (map[string]bool, error) {
+	byRef := make(map[string]distribution.ResolvedPackage, len(resolved))
+	for _, item := range resolved {
+		byRef[item.Package.Ref()] = item
+	}
+	if _, ok := byRef[target]; !ok {
+		return nil, fmt.Errorf("distribution is missing package %q", target)
 	}
 
 	needed := make(map[string]bool)
@@ -1459,33 +1504,76 @@ func (i *Installer) installPackageDependencies(ctx context.Context, resolved []d
 		return nil, err
 	}
 	delete(needed, target)
+	return needed, nil
+}
+
+// installCiliumDependencies installs the packages Cilium depends on that are
+// not part of the node runtime stack, such as the helm package. The bootstrap
+// runs Cilium right after Kubernetes and before the generic add-on loop, so
+// these dependencies have to be in place by then. Kubernetes and the runtime
+// packages installPackageDependencies already handled are skipped; everything
+// this function installs (or finds recorded with the same fingerprint) is
+// added to preinstalled so the add-on loop does not run it again.
+func (i *Installer) installCiliumDependencies(ctx context.Context, resolved []distribution.ResolvedPackage, preinstalled map[string]bool) error {
+	cilium, err := selectCiliumPackage(resolved, i.Config.CiliumVersion)
+	if err != nil {
+		return fmt.Errorf("resolve Cilium package for distribution: %w", err)
+	}
+	needed, err := packageDependencyClosure(resolved, cilium.Package.Ref())
+	if err != nil {
+		return err
+	}
+	if len(needed) == 0 {
+		return nil
+	}
 	installed, err := i.recordedPackagesByName()
 	if err != nil {
-		return nil, err
+		return err
 	}
 	for _, item := range resolved {
-		if !needed[item.Package.Ref()] {
+		ref := item.Package.Ref()
+		if !needed[ref] || preinstalled[ref] || item.Package.Name == "kubernetes" {
 			continue
 		}
-		if item.Package.Name == "cilium" {
-			return nil, fmt.Errorf("package %s cannot be a Kubernetes prerequisite", item.Package.Ref())
-		}
-		recorded, found := installed[item.Package.Name]
-		if found && satisfiesPackage(recorded, distribution.InstalledPackage{Fingerprint: item.Package.Fingerprint()}) {
-			// Infrastructure inits rewrite systemd units and reload the manager.
-			// Re-running them on an already installed target is redundant and
-			// has been observed to crash PID 1 on Ubuntu 24.04 (systemd 255).
-			i.info("Skipping package dependency %s: already installed", item.Package.Ref())
+		if recorded, found := installed[item.Package.Name]; found && satisfiesPackage(recorded, distribution.InstalledPackage{Fingerprint: item.Package.Fingerprint()}) {
+			i.info("Skipping package %s: already installed", ref)
+			preinstalled[ref] = true
 			continue
 		}
-		if err := i.retryIncompleteInit(recorded, found); err != nil {
-			return nil, err
+		if err := i.installAddonPackage(ctx, item); err != nil {
+			return err
 		}
-		if err := i.runPackage(ctx, i.systemPackageCommand(item.Image)); err != nil {
-			return nil, fmt.Errorf("install package dependency %s: %w", item.Package.Ref(), err)
+		preinstalled[ref] = true
+	}
+	return nil
+}
+
+// installAddonPackage runs one add-on package image through the package
+// lifecycle with the environment the bootstrap passes to it.
+func (i *Installer) installAddonPackage(ctx context.Context, item distribution.ResolvedPackage) error {
+	name := item.Package.Name
+	if err := i.runDistributionPackage(ctx, name, item.Image, distributionPackageEnv(i.Config, name)); err != nil {
+		return fmt.Errorf("install package %s: %w", item.Package.Ref(), err)
+	}
+	if name == "sealos-oss" {
+		if err := i.waitForConfigMap(ctx, "sealos-config", "sealos-system"); err != nil {
+			return err
 		}
 	}
-	return needed, nil
+	return nil
+}
+
+// distributionPackageEnv returns the environment the bootstrap passes to an
+// add-on package image.
+func distributionPackageEnv(cfg Config, name string) map[string]string {
+	env := map[string]string{}
+	if name == "sealos-oss" {
+		env["SEALOS_V2_SERVICE_NODEPORT_RANGE"] = cfg.ServiceNodePortRange
+	}
+	if name == "openebs" {
+		maps.Copy(env, openebsPackageEnv(cfg))
+	}
+	return env
 }
 
 func (i *Installer) prepareCloudRuntimeConfig(ctx context.Context) error {
@@ -1653,20 +1741,8 @@ func (i *Installer) installDistributionPackages(ctx context.Context, resolved []
 			}
 			continue
 		}
-		env := map[string]string{}
-		if name == "sealos-oss" {
-			env["SEALOS_V2_SERVICE_NODEPORT_RANGE"] = i.Config.ServiceNodePortRange
-		}
-		if name == "openebs" {
-			maps.Copy(env, openebsPackageEnv(i.Config))
-		}
-		if err := i.runDistributionPackage(ctx, name, item.Image, env); err != nil {
-			return fmt.Errorf("install package %s: %w", item.Package.Ref(), err)
-		}
-		if name == "sealos-oss" {
-			if err := i.waitForConfigMap(ctx, "sealos-config", "sealos-system"); err != nil {
-				return err
-			}
+		if err := i.installAddonPackage(ctx, item); err != nil {
+			return err
 		}
 	}
 
