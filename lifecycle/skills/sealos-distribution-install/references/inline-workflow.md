@@ -101,7 +101,7 @@ sealos-cloud-database-service
 sealos-cloud-launchpad-service
 ```
 
-如果 `name` 不是 `cloud`，安装器走通用 distribution bootstrap：至少需要 `kubernetes` 和 `cilium`。顺序是先在所有节点安装 `kubernetes` 及其依赖（containerd、registry 等），再在 master 上安装 `cilium` 所依赖的其余 package（例如提供 Helm CLI 的 `helm` package），然后运行 `cilium`；其余 package 按解析顺序执行 `sealos run`。因此 `cilium` 依赖的 package 必须写进 `dependsOn`，否则 `cilium` 会先于它运行。如果非 `cloud` distribution 包含 `sealos-cloud-desktop-frontend`，还会额外要求 `sealos-cloud-admission-webhook`、`sealos-cloud-node-controller` 和 `sealos-cloud-vlogs-service`。
+如果 `name` 不是 `cloud`，安装器走通用 distribution bootstrap：至少需要 `kubernetes` 和 `cilium`。顺序是先在所有节点安装 `kubernetes` 及其依赖（containerd、registry 等），再在 master 上安装 `cilium` 的前置 package，然后运行 `cilium`；其余 package 按解析顺序执行 `sealos run`。提供 Helm CLI 的 `helm` package 会始终先于 `cilium` 安装（`cilium` 的 init hook 依赖它）；`cilium` 依赖的其它 package 必须写进 `dependsOn`，否则 `cilium` 会先于它运行。如果非 `cloud` distribution 包含 `sealos-cloud-desktop-frontend`，还会额外要求 `sealos-cloud-admission-webhook`、`sealos-cloud-node-controller` 和 `sealos-cloud-vlogs-service`。
 
 ## 状态与验证
 

@@ -591,6 +591,39 @@ func TestInstallBootstrapsNonCloudDistributionRunsCiliumDependenciesBeforeCilium
 	require.Contains(t, out, "sealos run --force registry.example/cert-manager:v1.19.1")
 }
 
+// Cilium package metadata does not always declare the helm package, but the
+// Cilium init hook still needs the Helm CLI it provides. The bootstrap has to
+// install helm before Cilium even when the dependency is only implicit.
+func TestInstallBootstrapsNonCloudDistributionInstallsHelmBeforeCiliumWithoutDependencyMetadata(t *testing.T) {
+	cfg := DefaultConfig()
+	cfg.Masters = "192.0.2.10:22"
+	cfg.CloudDomain = "cloud.example.com"
+	cfg.DryRun = true
+	manifest := &distribution.Manifest{
+		Name:    "platform",
+		Version: "v0.1.0",
+		Packages: []distribution.DistributionPackage{
+			{Ref: "kubernetes@v1.28.15", Remote: &distribution.Remote{Image: "registry.example/kubernetes:v1.28.15"}},
+			{Ref: "cilium@v1.17.1", Remote: &distribution.Remote{Image: "registry.example/cilium:v1.17.1"}, DependsOn: []distribution.PackageDependency{
+				{Slot: "kubernetes", Version: ">=v1.28 <v2"},
+			}},
+			{Ref: "helm@v3.16.2", Remote: &distribution.Remote{Image: "registry.example/helm:v3.16.2"}},
+		},
+	}
+	var output bytes.Buffer
+	installer := Installer{Config: cfg, Runner: noopRunner{}, Stdout: &output}
+	require.NoError(t, installer.Install(context.Background(), manifest))
+
+	out := output.String()
+	const helmCommand = "sealos run --force registry.example/helm:v3.16.2"
+	helm := strings.Index(out, helmCommand)
+	cilium := strings.Index(out, "sealos run --force registry.example/cilium:v1.17.1")
+	require.NotEqual(t, -1, helm, "helm package was not installed")
+	require.NotEqual(t, -1, cilium, "cilium package was not installed")
+	require.Less(t, helm, cilium, "helm must be installed before the Cilium hook that uses it")
+	require.Equal(t, 1, strings.Count(out, helmCommand), "the add-on loop ran helm a second time")
+}
+
 func TestPackageDependencyClosure(t *testing.T) {
 	resolved := []distribution.ResolvedPackage{
 		{Package: distribution.Package{Name: "containerd", Version: "v1"}},

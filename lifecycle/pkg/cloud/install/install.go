@@ -1507,10 +1507,17 @@ func packageDependencyClosure(resolved []distribution.ResolvedPackage, target st
 	return needed, nil
 }
 
+// ciliumInitPrerequisites lists the packages the Cilium init hook needs on
+// the master even when the Cilium package metadata does not declare them. The
+// Cilium hook renders its chart with the Helm CLI, which the helm package
+// provides, and the bootstrap runs Cilium before the generic add-on loop.
+var ciliumInitPrerequisites = []string{"helm"}
+
 // installCiliumDependencies installs the packages Cilium depends on that are
-// not part of the node runtime stack, such as the helm package. The bootstrap
-// runs Cilium right after Kubernetes and before the generic add-on loop, so
-// these dependencies have to be in place by then. Kubernetes and the runtime
+// not part of the node runtime stack, such as the helm package, plus the
+// implicit prerequisites in ciliumInitPrerequisites. The bootstrap runs Cilium
+// right after Kubernetes and before the generic add-on loop, so these
+// dependencies have to be in place by then. Kubernetes and the runtime
 // packages installPackageDependencies already handled are skipped; everything
 // this function installs (or finds recorded with the same fingerprint) is
 // added to preinstalled so the add-on loop does not run it again.
@@ -1522,6 +1529,19 @@ func (i *Installer) installCiliumDependencies(ctx context.Context, resolved []di
 	needed, err := packageDependencyClosure(resolved, cilium.Package.Ref())
 	if err != nil {
 		return err
+	}
+	for _, item := range resolved {
+		if !containsString(ciliumInitPrerequisites, item.Package.Name) {
+			continue
+		}
+		prerequisites, err := packageDependencyClosure(resolved, item.Package.Ref())
+		if err != nil {
+			return err
+		}
+		for ref := range prerequisites {
+			needed[ref] = true
+		}
+		needed[item.Package.Ref()] = true
 	}
 	if len(needed) == 0 {
 		return nil
