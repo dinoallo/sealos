@@ -76,7 +76,12 @@ func newClusterFromArgs(cmd *cobra.Command, args *RunArgs, imageName []string) (
 	)
 	var err error
 	var cluster *v2.Cluster
-	if !args.Package {
+	// A standalone package is applied to the hosts given on the command line.
+	// Without --masters/--nodes it targets the cluster named by --cluster, so
+	// that `sealos run --package <image> --cluster <name>` reaches the hosts of
+	// that cluster instead of silently running on the local host. The installer
+	// always passes the hosts explicitly, so its package runs are unchanged.
+	if !args.Package || (!flagChanged(cmd, "masters") && !flagChanged(cmd, "nodes")) {
 		err = cf.Process()
 		if err != nil && err != clusterfile.ErrClusterFileNotExists {
 			return nil, nil, err
@@ -131,10 +136,10 @@ func (r *ClusterArgs) runArgs(cmd *cobra.Command, args *RunArgs, imageList []str
 		if len(args.Cluster.Masters) == 0 {
 			return errors.New("master ip(s) must specified")
 		}
-	} else {
-		if r.cluster.Status.Phase != v2.ClusterSuccess {
-			return fmt.Errorf("cluster status is not %s", v2.ClusterSuccess)
-		}
+	} else if !args.Package && r.cluster.Status.Phase != v2.ClusterSuccess {
+		// A package only touches the hosts it is applied to, so it does not
+		// depend on the phase of the cluster it belongs to.
+		return fmt.Errorf("cluster status is not %s", v2.ClusterSuccess)
 	}
 
 	if err := PreProcessIPList(args.Cluster); err != nil {

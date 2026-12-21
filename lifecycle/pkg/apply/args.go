@@ -78,7 +78,7 @@ func (arg *RunArgs) RegisterFlags(fs *pflag.FlagSet) {
 	fs.StringSliceVarP(&arg.CustomEnv, "env", "e", []string{}, "environment variables to be set for images")
 	fs.StringSliceVar(&arg.CustomCMD, "cmd", []string{}, "override CMD directive in images")
 	fs.StringSliceVar(&arg.CustomConfigFiles, "config-file", []string{}, "path of custom config files, to use to replace the resource")
-	fs.BoolVar(&arg.Package, "package", false, "run a standalone Sealos package without initializing Kubernetes")
+	fs.BoolVar(&arg.Package, "package", false, "run a standalone Sealos package without initializing Kubernetes; without --masters/--nodes it is applied to every host of the --cluster Clusterfile")
 	fs.BoolVar(&arg.AllowExistingRuntime, "allow-existing-runtime", false, "allow an existing containerd runtime during Kubernetes bootstrap")
 }
 
