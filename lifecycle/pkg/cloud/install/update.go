@@ -19,7 +19,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"os"
 	"strconv"
 	"strings"
 
@@ -63,13 +62,8 @@ func (i *Installer) InstallIncrementalPackage(ctx context.Context, item distribu
 		i.Stdout = io.Discard
 	}
 	if item.Build != nil {
-		if item.Build.CleanupDir != "" {
-			defer os.RemoveAll(item.Build.CleanupDir)
-		}
-		for _, command := range item.Build.Commands {
-			if err := i.run(ctx, Command{Name: command.Name, Args: command.Args, Dir: command.Dir}); err != nil {
-				return err
-			}
+		if err := i.runBuildPlan(ctx, *item.Build); err != nil {
+			return err
 		}
 	}
 	image := item.Image

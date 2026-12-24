@@ -129,9 +129,7 @@ func newDistributionInstallCmd() *cobra.Command {
 				return err
 			}
 			for _, item := range resolved {
-				if item.Build != nil && item.Build.CleanupDir != "" {
-					defer os.RemoveAll(item.Build.CleanupDir)
-				}
+				defer distribution.CleanupBuildPlan(item.Build)
 			}
 			printResolvedPackages(cmd.OutOrStdout(), resolved, source)
 			if validateOnly {
@@ -251,7 +249,7 @@ func addDistributionInstallerFlags(cmd *cobra.Command, cfg *cloudinstall.Config,
 		flags.StringVar(configPath, "config", "", "YAML file containing installation parameters")
 	}
 	flags.StringVarP(&cfg.Distribution, "distribution", "d", cfg.Distribution, "distribution reference, for example cloud-pro@v5.1.2-rc6")
-	flags.StringVar((*string)(&cfg.PackageMode), "package-mode", string(cfg.PackageMode), "resolve packages from remote images, source builds, or hybrid source/remote mode")
+	flags.StringVar((*string)(&cfg.PackageMode), "package-mode", string(cfg.PackageMode), "resolve packages from remote images, source builds, full source builds (project and package images), or hybrid source/remote mode")
 	flags.StringVar(&cfg.SourceRoot, "source-root", cfg.SourceRoot, "compatibility base for relative local package source paths")
 	flags.StringVar(&cfg.BuildCache, "build-cache", cfg.BuildCache, "cache directory for built container images")
 	flags.StringVar(&cfg.StateDir, "state-dir", cfg.StateDir, "package state directory")
@@ -364,7 +362,7 @@ func addDistributionStateFlags(cmd *cobra.Command, cfg *cloudinstall.Config, rep
 		repoOptions.addFlags(cmd)
 	}
 	flags := cmd.Flags()
-	flags.StringVar((*string)(&cfg.PackageMode), "package-mode", string(cfg.PackageMode), "resolve packages from remote images, source builds, or hybrid source/remote mode")
+	flags.StringVar((*string)(&cfg.PackageMode), "package-mode", string(cfg.PackageMode), "resolve packages from remote images, source builds, full source builds (project and package images), or hybrid source/remote mode")
 	flags.StringVar(&cfg.SourceRoot, "source-root", cfg.SourceRoot, "compatibility base for relative local package source paths")
 	flags.StringVar(&cfg.BuildCache, "build-cache", cfg.BuildCache, "cache directory for built container images")
 	flags.StringVar(&cfg.ClusterName, "cluster", cfg.ClusterName, "stable cluster name or ID used to manage package state")
@@ -1029,9 +1027,7 @@ func newDistributionPreflightCmd() *cobra.Command {
 				return err
 			}
 			for _, item := range resolved {
-				if item.Build != nil && item.Build.CleanupDir != "" {
-					defer os.RemoveAll(item.Build.CleanupDir)
-				}
+				defer distribution.CleanupBuildPlan(item.Build)
 			}
 			printResolvedPackages(cmd.OutOrStdout(), resolved, source)
 			installer, _, err := newDistributionInstaller(cmd, cfg)
