@@ -497,7 +497,7 @@ func (c Config) validate(requireCloudDomain bool) error {
 	if strings.TrimSpace(c.Distribution) == "" {
 		return errors.New("distribution is required")
 	}
-	if c.PackageMode != distribution.ResolveRemote && c.PackageMode != distribution.ResolveSource && c.PackageMode != distribution.ResolveHybrid {
+	if !c.PackageMode.Valid() {
 		return fmt.Errorf("unsupported package mode %q", c.PackageMode)
 	}
 	if strings.TrimSpace(c.Masters) == "" {
@@ -1011,21 +1011,9 @@ func (i *Installer) Install(ctx context.Context, manifest *distribution.Manifest
 			return fmt.Errorf("create installer config directory: %w", err)
 		}
 	}
-	for _, plan := range buildPlans {
-		if plan.CleanupDir != "" {
-			defer os.RemoveAll(plan.CleanupDir)
-		}
-		for _, command := range plan.Commands {
-			cmd := Command{Name: command.Name, Args: command.Args, Dir: command.Dir}
-			if isBuildCommand(cmd) {
-				if err := i.cachedBuildCommand(ctx, plan, cmd); err != nil {
-					return err
-				}
-			} else {
-				if err := i.run(ctx, cmd); err != nil {
-					return err
-				}
-			}
+	for index := range buildPlans {
+		if err := i.runBuildPlan(ctx, buildPlans[index]); err != nil {
+			return err
 		}
 	}
 
@@ -1287,21 +1275,9 @@ func (i *Installer) installBootstrap(ctx context.Context, manifest *distribution
 	if cilium.Build != nil {
 		buildPlans = append(buildPlans, *cilium.Build)
 	}
-	for _, plan := range buildPlans {
-		if plan.CleanupDir != "" {
-			defer os.RemoveAll(plan.CleanupDir)
-		}
-		for _, command := range plan.Commands {
-			cmd := Command{Name: command.Name, Args: command.Args, Dir: command.Dir}
-			if isBuildCommand(cmd) {
-				if err := i.cachedBuildCommand(ctx, plan, cmd); err != nil {
-					return err
-				}
-			} else {
-				if err := i.run(ctx, cmd); err != nil {
-					return err
-				}
-			}
+	for index := range buildPlans {
+		if err := i.runBuildPlan(ctx, buildPlans[index]); err != nil {
+			return err
 		}
 	}
 	preinstalled, err := i.installPackageDependencies(ctx, resolved, "kubernetes")
@@ -1831,6 +1807,16 @@ func isCloudPackage(name string) bool {
 // It includes relative file paths (sorted) and their contents, ignoring file
 // metadata (permissions, timestamps) to produce reproducible cache keys.
 func hashDirectory(dir string) (string, error) {
+	return hashDirectoryExcluding(dir)
+}
+
+// hashDirectoryExcluding is hashDirectory skipping the given top-level entries
+// of dir, such as VCS metadata or generated output.
+func hashDirectoryExcluding(dir string, exclude ...string) (string, error) {
+	skipped := make(map[string]struct{}, len(exclude))
+	for _, entry := range exclude {
+		skipped[entry] = struct{}{}
+	}
 	h := sha256.New()
 	if err := filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
@@ -1841,6 +1827,12 @@ func hashDirectory(dir string) (string, error) {
 			return err
 		}
 		if rel == "." {
+			return nil
+		}
+		if _, skip := skipped[rel]; skip {
+			if d.IsDir() {
+				return fs.SkipDir
+			}
 			return nil
 		}
 		if d.IsDir() {
@@ -1863,6 +1855,16 @@ func hashDirectory(dir string) (string, error) {
 		return "", fmt.Errorf("hash directory %s: %w", dir, err)
 	}
 	return fmt.Sprintf("%x", h.Sum(nil)), nil
+}
+
+// hashFile returns the SHA256 hash of a file's content.
+func hashFile(path string) (string, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return "", fmt.Errorf("hash file %s: %w", path, err)
+	}
+	sum := sha256.Sum256(data)
+	return hex.EncodeToString(sum[:]), nil
 }
 
 // isBuildCommand returns true when the command is a `sealos build` invocation.
@@ -1894,11 +1896,120 @@ func buildCacheFilePath(cacheDir, hash string) string {
 	return filepath.Join(cacheDir, hash+".tar")
 }
 
+// runBuildPlan executes the commands of a package build plan in order: the
+// project image stages first, then the package image build. The temporary
+// directories owned by the plan are removed when it returns.
+func (i *Installer) runBuildPlan(ctx context.Context, plan distribution.BuildPlan) error {
+	defer distribution.CleanupBuildPlan(&plan)
+	if len(plan.ProjectImages) > 0 {
+		images := make([]string, 0, len(plan.ProjectImages))
+		for _, project := range plan.ProjectImages {
+			images = append(images, project.Image)
+		}
+		i.info("Building %d project image(s) for %s: %s", len(images), plan.PackageRef, strings.Join(images, ", "))
+	}
+	// Hashes are memoized per plan because the package build shares the
+	// project source inputs of the project builds that ran before it.
+	hashes := newBuildCacheKeys()
+	for _, command := range plan.Commands {
+		cmd := Command{Name: command.Name, Args: command.Args, Dir: command.Dir}
+		if !isBuildCommand(cmd) {
+			if err := i.run(ctx, cmd); err != nil {
+				return err
+			}
+			continue
+		}
+		key := ""
+		if command.CacheKey != "" {
+			var err error
+			if key, err = hashes.key(command); err != nil {
+				// Never mix a stable key with the legacy context hash: build
+				// without the cache instead. A dry run does not materialize
+				// sources, so this is expected there and not worth a warning.
+				if !i.Config.DryRun {
+					i.info("Warning: could not resolve the build cache key for %s: %v; building without cache", plan.PackageRef, err)
+				}
+				if err := i.run(ctx, cmd); err != nil {
+					return err
+				}
+				continue
+			}
+		}
+		if err := i.cachedBuildCommand(ctx, plan, cmd, key); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// buildCacheKeys memoizes cache-key input hashes for one build plan.
+type buildCacheKeys struct {
+	hashes map[string]string
+}
+
+func newBuildCacheKeys() *buildCacheKeys {
+	return &buildCacheKeys{hashes: make(map[string]string)}
+}
+
+// key derives the cache key of a build command from its stable key and the
+// hashes of its inputs, which are taken when the build runs. It is empty when
+// the command declares no stable key.
+func (k *buildCacheKeys) key(command distribution.BuildCommand) (string, error) {
+	if command.CacheKey == "" {
+		return "", nil
+	}
+	parts := []string{command.CacheKey}
+	for _, dir := range command.CacheKeyInputs.Dirs {
+		hash, err := k.dirHash(dir)
+		if err != nil {
+			return "", err
+		}
+		parts = append(parts, hash)
+	}
+	for _, file := range command.CacheKeyInputs.Files {
+		hash, err := k.fileHash(file)
+		if err != nil {
+			return "", err
+		}
+		parts = append(parts, hash)
+	}
+	return distribution.CacheKeyHash(parts...), nil
+}
+
+func (k *buildCacheKeys) dirHash(dir distribution.CacheKeyDir) (string, error) {
+	id := dir.Path + "\x00" + strings.Join(dir.Exclude, "\x00")
+	if hash, ok := k.hashes[id]; ok {
+		return hash, nil
+	}
+	hash, err := hashDirectoryExcluding(dir.Path, dir.Exclude...)
+	if err != nil {
+		return "", err
+	}
+	k.hashes[id] = hash
+	return hash, nil
+}
+
+func (k *buildCacheKeys) fileHash(path string) (string, error) {
+	if hash, ok := k.hashes[path]; ok {
+		return hash, nil
+	}
+	hash, err := hashFile(path)
+	if err != nil {
+		return "", err
+	}
+	k.hashes[path] = hash
+	return hash, nil
+}
+
 // cachedBuildCommand wraps a `sealos build` command with build cache logic:
 //   - Before the build: checks for an existing cached image tarball.
 //   - On cache hit: runs `sealos load -i <cache-path>` and skips the build.
 //   - On cache miss: runs the build, then `sealos save <image> -o <cache-path>`.
-func (i *Installer) cachedBuildCommand(ctx context.Context, plan distribution.BuildPlan, buildCmd Command) error {
+//
+// key is the cache key derived from the build plan. When it is empty, which
+// means the command declares no stable key, the build context directory is
+// hashed instead.
+func (i *Installer) cachedBuildCommand(ctx context.Context, plan distribution.BuildPlan, buildCmd Command, key string) error {
 	image, ok := extractImageFromBuildArgs(buildCmd.Args)
 	if !ok || image == "" {
 		image = plan.Image
@@ -1907,21 +2018,29 @@ func (i *Installer) cachedBuildCommand(ctx context.Context, plan distribution.Bu
 		return i.run(ctx, buildCmd)
 	}
 
-	hash, err := hashDirectory(buildCmd.Dir)
-	if err != nil {
-		i.info("Warning: could not hash build context %s: %v; falling back to direct build", buildCmd.Dir, err)
-		return i.run(ctx, buildCmd)
+	if key == "" {
+		var err error
+		if key, err = hashDirectory(buildCmd.Dir); err != nil {
+			i.info("Warning: could not hash build context %s: %v; falling back to direct build", buildCmd.Dir, err)
+			return i.run(ctx, buildCmd)
+		}
 	}
 
-	cachePath := buildCacheFilePath(i.Config.BuildCache, hash)
+	cachePath := buildCacheFilePath(i.Config.BuildCache, key)
 
 	if _, err := os.Stat(cachePath); err == nil {
-		i.info("Build cache hit for %s (%s)", plan.PackageRef, hash[:12])
+		i.info("Build cache hit for %s (%s)", plan.PackageRef, key[:12])
 		return i.run(ctx, Command{Name: "sealos", Args: []string{"load", "-i", cachePath}})
 	}
 
 	if err := i.run(ctx, buildCmd); err != nil {
+		if len(plan.ProjectImages) > 0 {
+			return fmt.Errorf("%w\nhint: images declared in project.yaml are embedded from the local containers store; every other image the package references is still pulled from its registry, so declare it in project.yaml or bundle it in the package build", err)
+		}
 		return err
+	}
+	if i.Config.DryRun {
+		return nil
 	}
 
 	if err := os.MkdirAll(i.Config.BuildCache, 0o700); err != nil {

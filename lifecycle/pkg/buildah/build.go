@@ -146,16 +146,17 @@ func buildCmd(c *cobra.Command, inputArgs []string, sopts saverOptions, iopts bu
 	if err != nil {
 		return err
 	}
+	// The store must be open before images are saved so that
+	// containers-storage references, used by --prefer-local-images, resolve.
+	store, err := getStore(c)
+	if err != nil {
+		return err
+	}
 	if err = runSaveImages(options.ContextDirectory, platforms, options.SystemContext, &sopts); err != nil {
 		return err
 	}
 	if globalFlagResults.DefaultMountsFile != "" {
 		options.DefaultMountsFilePath = globalFlagResults.DefaultMountsFile
-	}
-
-	store, err := getStore(c)
-	if err != nil {
-		return err
 	}
 
 	id, ref, err := imagebuildah.BuildDockerfiles(getContext(), store, options, containerfiles...)

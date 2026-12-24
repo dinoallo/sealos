@@ -15,15 +15,30 @@
 package distribution
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
 
 	"github.com/Masterminds/semver/v3"
 	"github.com/containers/image/v5/docker/reference"
+
+	"github.com/labring/sealos/pkg/constants"
+)
+
+const (
+	// excludedVCSDir is left out of cache-key hashes: it changes with every
+	// clone without changing the build inputs.
+	excludedVCSDir = ".git"
+	// vcsHeadFile identifies the checked-out commit of a git clone; hashing it
+	// keys a source by commit independently of the clone path and of build
+	// outputs.
+	vcsHeadFile = "HEAD"
 )
 
 var ErrPackageNotFound = errors.New("package definition not found")
@@ -128,8 +143,20 @@ type ResolveMode string
 const (
 	ResolveRemote ResolveMode = "remote"
 	ResolveSource ResolveMode = "source"
-	ResolveHybrid ResolveMode = "hybrid"
+	// ResolveFullSource builds both the package image and the project images
+	// declared in packages/<name>/<version>/project.yaml from source.
+	ResolveFullSource ResolveMode = "full-source"
+	ResolveHybrid     ResolveMode = "hybrid"
 )
+
+// Valid reports whether mode is a supported package resolution mode.
+func (m ResolveMode) Valid() bool {
+	switch m {
+	case ResolveRemote, ResolveSource, ResolveFullSource, ResolveHybrid:
+		return true
+	}
+	return false
+}
 
 type ResolveOptions struct {
 	Mode ResolveMode
@@ -140,17 +167,79 @@ type ResolveOptions struct {
 	WorkDir       string
 }
 
+// CacheKeyDir is a directory whose content hash becomes part of a build
+// command's cache key. Exclude lists top-level entries, relative to Path,
+// that are skipped, for example VCS metadata or generated output.
+type CacheKeyDir struct {
+	Path    string
+	Exclude []string
+}
+
+// CacheKeyInputs are hashed at execution time, after sources are
+// materialized, to complete a build cache key. Git sources are identified by
+// the checked-out commit; local sources by the content hash of their context.
+type CacheKeyInputs struct {
+	Dirs  []CacheKeyDir
+	Files []string
+}
+
 type BuildCommand struct {
 	Name string
 	Args []string
 	Dir  string
+	// CacheKey is an optional stable component of the build cache key. When
+	// set, the key is derived from it plus CacheKeyInputs instead of hashing
+	// Dir.
+	CacheKey       string
+	CacheKeyInputs CacheKeyInputs
+}
+
+// ProjectImagePlan describes one project image stage of a BuildPlan. Its
+// commands are flattened into BuildPlan.Commands ahead of the package build.
+type ProjectImagePlan struct {
+	Image   string
+	Source  ProjectSource
+	Context string
+	// CacheKey and CacheKeyInputs identify the project image in the build
+	// cache; the package build folds them into its own key.
+	CacheKey       string
+	CacheKeyInputs CacheKeyInputs
 }
 
 type BuildPlan struct {
-	PackageRef string
-	Image      string
-	Commands   []BuildCommand
-	CleanupDir string
+	PackageRef    string
+	Image         string
+	ProjectImages []ProjectImagePlan
+	Commands      []BuildCommand
+	// CleanupDirs lists temporary directories owned by the plan, such as
+	// source clones, that are removed after the commands ran.
+	CleanupDirs []string
+}
+
+// CacheKeyHash derives a build cache key from its parts. Parts are NUL
+// separated so a multi-line build script cannot be confused with adjacent
+// parts.
+func CacheKeyHash(parts ...string) string {
+	h := sha256.New()
+	for index, part := range parts {
+		if index > 0 {
+			_, _ = h.Write([]byte{0})
+		}
+		_, _ = h.Write([]byte(part))
+	}
+	return hex.EncodeToString(h.Sum(nil))
+}
+
+// CleanupBuildPlan removes the temporary directories owned by a build plan.
+func CleanupBuildPlan(plan *BuildPlan) {
+	if plan == nil {
+		return
+	}
+	for _, dir := range plan.CleanupDirs {
+		if dir != "" {
+			_ = os.RemoveAll(dir)
+		}
+	}
 }
 
 type ResolvedPackage struct {
@@ -174,8 +263,10 @@ func DefaultBuildCacheDir() string {
 // ResolvePackages resolves a distribution manifest into an ordered list of
 // ResolvedPackages. For remote mode, each DistributionPackage must provide a
 // Remote image. For source mode, packages are loaded from the packageRepo and
-// their build context is prepared. For hybrid mode, remote is preferred and
-// source is used as a fallback when no remote is available.
+// their build context is prepared. For full-source mode, the project images
+// declared in project.yaml are built from source before the package image. For
+// hybrid mode, remote is preferred and source is used as a fallback when no
+// remote is available.
 func ResolvePackages(manifest *Manifest, options ResolveOptions) ([]ResolvedPackage, error) {
 	if manifest == nil {
 		return nil, errors.New("distribution manifest is nil")
@@ -186,7 +277,7 @@ func ResolvePackages(manifest *Manifest, options ResolveOptions) ([]ResolvedPack
 	if options.Mode == "" {
 		options.Mode = ResolveRemote
 	}
-	if options.Mode != ResolveRemote && options.Mode != ResolveSource && options.Mode != ResolveHybrid {
+	if !options.Mode.Valid() {
 		return nil, fmt.Errorf("unsupported package resolution mode %q", options.Mode)
 	}
 
@@ -203,10 +294,8 @@ func ResolvePackages(manifest *Manifest, options ResolveOptions) ([]ResolvedPack
 	}
 	resolved := make([]ResolvedPackage, 0, len(graph))
 	cleanupBuildPlans := func() {
-		for _, item := range resolved {
-			if item.Build != nil && item.Build.CleanupDir != "" {
-				_ = os.RemoveAll(item.Build.CleanupDir)
-			}
+		for index := range resolved {
+			CleanupBuildPlan(resolved[index].Build)
 		}
 	}
 	for _, node := range graph {
@@ -229,7 +318,7 @@ func ResolvePackages(manifest *Manifest, options ResolveOptions) ([]ResolvedPack
 				return nil, fmt.Errorf("package %s: remote mode requires a remote image in the distribution", node.Package.Ref())
 			}
 			useRemote = true
-		case ResolveSource:
+		case ResolveSource, ResolveFullSource:
 			useSource = true
 		case ResolveHybrid:
 			if dp != nil && dp.Remote != nil {
@@ -335,16 +424,26 @@ func findDistributionPackage(dps []DistributionPackage, ref string) *Distributio
 }
 
 // buildPlanFromRepo constructs a BuildPlan for a package by finding its build
-// context inside the packageRepo.
+// context inside the packageRepo. In full-source mode the plan also contains
+// the project image stages declared in project.yaml, which run before the
+// package build.
 func buildPlanFromRepo(repo string, pkg Package, options ResolveOptions) (BuildPlan, error) {
 	if strings.TrimSpace(repo) == "" {
 		return BuildPlan{}, fmt.Errorf("%w: package %s has no packageRepo and no remote image", ErrSourceUnavailable, pkg.Ref())
 	}
 
+	fullSource := options.Mode == ResolveFullSource
+
 	// Resolve the repository path
 	repoRoot, isRemote, err := resolveRepoPath(repo)
 	if err != nil {
 		return BuildPlan{}, fmt.Errorf("resolve package repo for %s: %w", pkg.Ref(), err)
+	}
+
+	// Project image declarations are read while the plan is built, so
+	// full-source mode requires a local package repository checkout.
+	if isRemote && fullSource {
+		return BuildPlan{}, fmt.Errorf("package %s: %s mode requires a local package repository checkout, but packageRepo %q is a git URL", pkg.Ref(), ResolveFullSource, repo)
 	}
 
 	// If remote (git URL), clone it
@@ -356,13 +455,13 @@ func buildPlanFromRepo(repo string, pkg Package, options ResolveOptions) (BuildP
 		buildCtx := filepath.Join(tmpDir, "packages", pkg.Name, pkg.Version)
 		image := packageImageRef(pkg, "")
 		plan := BuildPlan{
-			PackageRef: pkg.Ref(),
-			Image:      image,
-			CleanupDir: tmpDir,
+			PackageRef:  pkg.Ref(),
+			Image:       image,
+			CleanupDirs: []string{tmpDir},
 			Commands: []BuildCommand{
 				{Name: "git", Args: []string{"clone", "--depth", "1", "--no-checkout", repo, tmpDir}},
 				{Name: "git", Args: []string{"-C", tmpDir, "checkout", "--detach", "HEAD"}},
-				{Name: "sealos", Args: buildArgs(image, buildCtx, "Kubefile"), Dir: buildCtx},
+				packageBuildCommand(pkg, image, buildCtx, false, nil),
 			},
 		}
 		return plan, nil
@@ -379,24 +478,200 @@ func buildPlanFromRepo(repo string, pkg Package, options ResolveOptions) (BuildP
 	}
 
 	image := packageImageRef(pkg, "")
-	plan := BuildPlan{
-		PackageRef: pkg.Ref(),
-		Image:      image,
-		Commands: []BuildCommand{
-			{Name: "sealos", Args: buildArgs(image, buildCtx, "Kubefile"), Dir: buildCtx},
-		},
+	plan := BuildPlan{PackageRef: pkg.Ref(), Image: image}
+	if fullSource {
+		projects, err := LoadProjectImages(repoRoot, pkg.Name, pkg.Version)
+		if err != nil {
+			return BuildPlan{}, fmt.Errorf("package %s: %w", pkg.Ref(), err)
+		}
+		if err := appendProjectImagePlans(&plan, projects, pkg.Ref(), buildCtx, repoRoot, options.SourceRoot); err != nil {
+			CleanupBuildPlan(&plan)
+			return BuildPlan{}, err
+		}
 	}
+	// Locally built project images exist only in the containers store, so the
+	// package build must embed them from there instead of pulling them.
+	plan.Commands = append(plan.Commands, packageBuildCommand(pkg, image, buildCtx, len(plan.ProjectImages) > 0, plan.ProjectImages))
 	return plan, nil
 }
 
-func buildArgs(image, contextDir, file string) []string {
-	args := []string{"build", "-t", image, "-f", filepath.Join(contextDir, file), contextDir}
-	return args
+// appendProjectImagePlans adds the project image stages of a package to the
+// plan: each stage materializes its source, runs the optional build script,
+// and builds the image.
+// repoRoot is the package repository root, used as the base of relative local
+// source paths when sourceRoot is empty.
+func appendProjectImagePlans(plan *BuildPlan, projects *ProjectImages, pkgRef, buildCtx, repoRoot, sourceRoot string) error {
+	if projects == nil {
+		return nil
+	}
+	plan.ProjectImages = make([]ProjectImagePlan, 0, len(projects.Images))
+	for _, project := range projects.Images {
+		// Errors carry the package and image so a declaration problem is
+		// attributable before any command runs.
+		contextDir, inputs, materialize, cleanupDir, err := projectSourceContext(project.Source, sourceRoot, repoRoot)
+		if err != nil {
+			return fmt.Errorf("package %s project image %s: %w", pkgRef, project.Image, err)
+		}
+		if cleanupDir != "" {
+			plan.CleanupDirs = append(plan.CleanupDirs, cleanupDir)
+		}
+		imagePlan := ProjectImagePlan{
+			Image:          project.Image,
+			Source:         project.Source,
+			Context:        contextDir,
+			CacheKey:       projectCacheKey(project),
+			CacheKeyInputs: inputs,
+		}
+		plan.Commands = append(plan.Commands, materialize...)
+		if script := project.Source.Build; script != "" {
+			plan.Commands = append(plan.Commands, projectBuildScriptCommand(script, contextDir, buildCtx))
+		}
+		file := project.Source.File
+		if file == "" {
+			file = DefaultProjectDockerfile
+		}
+		plan.Commands = append(plan.Commands, BuildCommand{
+			Name:           "sealos",
+			Args:           buildArgs(project.Image, contextDir, file, false),
+			Dir:            contextDir,
+			CacheKey:       imagePlan.CacheKey,
+			CacheKeyInputs: inputs,
+		})
+		plan.ProjectImages = append(plan.ProjectImages, imagePlan)
+	}
+	return nil
 }
 
-// packageImageRef generates a local image reference for a package when no
-// remote image is provided. The format is repo-local and not meant for
-// publication.
+// projectSourceContext resolves the build context and cache-key inputs of a
+// project source, plus the commands that materialize it. Git sources are
+// cloned into a temporary directory at execution time, so cleanupDir is set
+// for them.
+func projectSourceContext(source ProjectSource, sourceRoot, repoRoot string) (contextDir string, inputs CacheKeyInputs, materialize []BuildCommand, cleanupDir string, err error) {
+	switch source.Type {
+	case ProjectSourceGit:
+		cloneDir, err := os.MkdirTemp(os.TempDir(), "sealos-project-src-*")
+		if err != nil {
+			return "", CacheKeyInputs{}, nil, "", fmt.Errorf("create temp directory for project source clone: %w", err)
+		}
+		// Fetch the ref explicitly: unlike clone --branch this also accepts a
+		// commit SHA.
+		materialize = []BuildCommand{
+			{Name: "git", Args: []string{"clone", "--depth", "1", "--no-checkout", source.URL, cloneDir}},
+			{Name: "git", Args: []string{"-C", cloneDir, "fetch", "--depth", "1", "origin", source.Ref}},
+			{Name: "git", Args: []string{"-C", cloneDir, "checkout", "--detach", "FETCH_HEAD"}},
+		}
+		inputs = CacheKeyInputs{Files: []string{filepath.Join(cloneDir, excludedVCSDir, vcsHeadFile)}}
+		return filepath.Join(cloneDir, source.Context), inputs, materialize, cloneDir, nil
+	case ProjectSourceLocal:
+		root, err := resolveLocalProjectPath(source.Path, sourceRoot, repoRoot)
+		if err != nil {
+			return "", CacheKeyInputs{}, nil, "", err
+		}
+		contextDir = filepath.Join(root, source.Context)
+		if info, err := os.Stat(contextDir); err != nil {
+			return "", CacheKeyInputs{}, nil, "", fmt.Errorf("build context not found at %s: %w", contextDir, err)
+		} else if !info.IsDir() {
+			return "", CacheKeyInputs{}, nil, "", fmt.Errorf("build context %s is not a directory", contextDir)
+		}
+		inputs = CacheKeyInputs{Dirs: []CacheKeyDir{{Path: contextDir, Exclude: []string{excludedVCSDir}}}}
+		return contextDir, inputs, nil, "", nil
+	default:
+		return "", CacheKeyInputs{}, nil, "", fmt.Errorf("unsupported source type %q", source.Type)
+	}
+}
+
+// resolveLocalProjectPath resolves a local project source path. Relative
+// paths are resolved against sourceRoot when set, otherwise against the
+// package repository root.
+func resolveLocalProjectPath(path, sourceRoot, repoRoot string) (string, error) {
+	if filepath.IsAbs(path) {
+		return filepath.Clean(path), nil
+	}
+	base := strings.TrimSpace(sourceRoot)
+	if base == "" {
+		base = repoRoot
+	}
+	abs, err := filepath.Abs(filepath.Join(base, path))
+	if err != nil {
+		return "", fmt.Errorf("resolve local source path %q: %w", path, err)
+	}
+	return abs, nil
+}
+
+// projectBuildScriptCommand returns the command that runs a project build
+// script inside the project context.
+func projectBuildScriptCommand(script, contextDir, buildCtx string) BuildCommand {
+	return BuildCommand{
+		Name: "env",
+		Args: []string{
+			"GOOS=" + runtime.GOOS,
+			"GOARCH=" + runtime.GOARCH,
+			"TARGETARCH=" + runtime.GOARCH,
+			"SEALOS_PROJECT_CONTEXT=" + contextDir,
+			"SEALOS_PACKAGE_CONTEXT=" + buildCtx,
+			"sh", "-c", script,
+		},
+		Dir: contextDir,
+	}
+}
+
+// packageBuildCommand returns the package image build command. Its cache key
+// covers the package build context and every project image the package
+// embeds, so a changed project source invalidates the package image cache.
+func packageBuildCommand(pkg Package, image, buildCtx string, preferLocal bool, projects []ProjectImagePlan) BuildCommand {
+	command := BuildCommand{
+		Name:     "sealos",
+		Args:     buildArgs(image, buildCtx, "Kubefile", preferLocal),
+		Dir:      buildCtx,
+		CacheKey: packageCacheKey(pkg, projects),
+		CacheKeyInputs: CacheKeyInputs{Dirs: []CacheKeyDir{{
+			Path:    buildCtx,
+			Exclude: []string{excludedVCSDir, constants.RegistryDirName},
+		}}},
+	}
+	for _, project := range projects {
+		command.CacheKeyInputs.Dirs = append(command.CacheKeyInputs.Dirs, project.CacheKeyInputs.Dirs...)
+		command.CacheKeyInputs.Files = append(command.CacheKeyInputs.Files, project.CacheKeyInputs.Files...)
+	}
+	return command
+}
+
+// projectCacheKey identifies a project image by its declaration. The source
+// content is folded in at execution time through CacheKeyInputs.
+func projectCacheKey(project ProjectImage) string {
+	source := project.Source
+	return CacheKeyHash(
+		"project-image-v1",
+		project.Image,
+		string(source.Type),
+		source.URL,
+		source.Ref,
+		source.Path,
+		source.Context,
+		source.File,
+		source.Build,
+	)
+}
+
+// packageCacheKey identifies a package image by its reference and the project
+// images it embeds. The package build context is folded in at execution time
+// through CacheKeyInputs.
+func packageCacheKey(pkg Package, projects []ProjectImagePlan) string {
+	parts := []string{"package-image-v1", pkg.Ref()}
+	for _, project := range projects {
+		parts = append(parts, project.CacheKey)
+	}
+	return CacheKeyHash(parts...)
+}
+
+func buildArgs(image, contextDir, file string, preferLocal bool) []string {
+	args := []string{"build", "-t", image}
+	if preferLocal {
+		args = append(args, "--prefer-local-images")
+	}
+	return append(args, "-f", filepath.Join(contextDir, file), contextDir)
+}
+
 func packageImageRef(pkg Package, fallbackImage string) string {
 	if fallbackImage != "" {
 		return fallbackImage

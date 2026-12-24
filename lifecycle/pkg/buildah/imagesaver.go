@@ -15,6 +15,7 @@
 package buildah
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -27,6 +28,7 @@ import (
 
 	"github.com/containerd/containerd/platforms"
 	"github.com/containers/buildah/pkg/parse"
+	"github.com/containers/image/v5/transports/alltransports"
 	"github.com/containers/image/v5/types"
 	v1 "github.com/opencontainers/image-spec/specs-go/v1"
 	"github.com/spf13/cobra"
@@ -42,12 +44,37 @@ type saverOptions struct {
 	maxPullProcs int
 	enabled      bool
 	all          bool
+	// preferLocalImages saves images that exist in the local containers store
+	// from there instead of pulling them; the rest are pulled as usual.
+	preferLocalImages bool
 }
 
 func (opts *saverOptions) RegisterFlags(fs *pflag.FlagSet) {
 	fs.IntVar(&opts.maxPullProcs, "max-pull-procs", 5, "maximum number of goroutines for pulling")
 	fs.BoolVar(&opts.enabled, "save-image", true, "store images that parsed from the specific directories")
 	fs.BoolVar(&opts.all, "all", false, "pull all images if source image is a manifest list")
+	fs.BoolVar(&opts.preferLocalImages, "prefer-local-images", false, "save images from the local containers store when present; pull the rest")
+}
+
+// containersStorageTransport prefixes an image reference so it is read from
+// the local containers store.
+const containersStorageTransport = "containers-storage:"
+
+// saveRequest lists what runSaveImages has to store in the build context's
+// registry directory. Local images are saved from the containers store under
+// their plain references; the rest are pulled from their registries.
+type saveRequest struct {
+	local     []string
+	remote    []string
+	tars      []string
+	dir       string
+	platforms []v1.Platform
+}
+
+// empty reports whether there is nothing to save. Local images count: a
+// package whose only referenced image was built locally still needs them.
+func (r saveRequest) empty() bool {
+	return len(r.local) == 0 && len(r.remote) == 0 && len(r.tars) == 0
 }
 
 func runSaveImages(contextDir string, platforms []v1.Platform, sys *types.SystemContext, opts *saverOptions) error {
@@ -55,7 +82,6 @@ func runSaveImages(contextDir string, platforms []v1.Platform, sys *types.System
 		logger.Warn("save-image is disabled, skip pulling images")
 		return nil
 	}
-	registryDir := filepath.Join(contextDir, constants.RegistryDirName)
 	images, err := buildimage.List(contextDir)
 	if err != nil {
 		return err
@@ -68,7 +94,19 @@ func runSaveImages(contextDir string, platforms []v1.Platform, sys *types.System
 	if err != nil {
 		return err
 	}
-	if len(images) == 0 && len(tars) == 0 {
+	request := saveRequest{
+		remote:    images,
+		tars:      tars,
+		dir:       filepath.Join(contextDir, constants.RegistryDirName),
+		platforms: platforms,
+	}
+	if opts.preferLocalImages {
+		request.local, request.remote = splitLocalImages(getContext(), sys, images)
+		if len(request.local) != 0 {
+			logger.Info("preferring local images %s", strings.Join(request.local, ", "))
+		}
+	}
+	if request.empty() {
 		return nil
 	}
 	auths, err := crane.GetAuthInfo(sys)
@@ -77,23 +115,72 @@ func runSaveImages(contextDir string, platforms []v1.Platform, sys *types.System
 	}
 	is := save.NewImageSaver(getContext(), opts.maxPullProcs, auths, opts.all)
 	isTar := save.NewImageTarSaver(getContext(), opts.maxPullProcs, opts.all)
-	for _, pf := range platforms {
-		if len(images) != 0 {
-			images, err = is.SaveImages(images, registryDir, pf)
+	return saveImages(request, is, isTar)
+}
+
+// saveImages stores the images of a request for every platform. Local images
+// are read through the containers-storage transport; remote images and image
+// tars keep their names, which the savers resolve.
+func saveImages(req saveRequest, images, tars save.Registry) error {
+	for _, pf := range req.platforms {
+		if len(req.local) != 0 {
+			if _, err := images.SaveImages(localImageNames(req.local), req.dir, pf); err != nil {
+				return fmt.Errorf("failed to save local images: %w", err)
+			}
+			logger.Info("saving local images %s", strings.Join(req.local, ", "))
+		}
+		if len(req.remote) != 0 {
+			saved, err := images.SaveImages(req.remote, req.dir, pf)
 			if err != nil {
 				return fmt.Errorf("failed to save images: %w", err)
 			}
-			logger.Info("saving images %s", strings.Join(images, ", "))
+			logger.Info("saving images %s", strings.Join(saved, ", "))
 		}
-		if len(tars) != 0 {
-			tars, err = isTar.SaveImages(tars, registryDir, pf)
+		if len(req.tars) != 0 {
+			saved, err := tars.SaveImages(req.tars, req.dir, pf)
 			if err != nil {
 				return fmt.Errorf("failed to save tar images: %w", err)
 			}
-			logger.Info("saving tar images %s", strings.Join(tars, ", "))
+			logger.Info("saving tar images %s", strings.Join(saved, ", "))
 		}
 	}
 	return nil
+}
+
+// splitLocalImages partitions images into those present in the local
+// containers store and the rest. Local images keep their plain references.
+func splitLocalImages(ctx context.Context, sys *types.SystemContext, images []string) (local, remote []string) {
+	for _, image := range images {
+		if imageExistsLocally(ctx, sys, image) {
+			local = append(local, image)
+			continue
+		}
+		remote = append(remote, image)
+	}
+	return local, remote
+}
+
+// imageExistsLocally reports whether the containers store holds an image that
+// the containers-storage transport can read.
+func imageExistsLocally(ctx context.Context, sys *types.SystemContext, image string) bool {
+	ref, err := alltransports.ParseImageName(containersStorageTransport + image)
+	if err != nil {
+		return false
+	}
+	source, err := ref.NewImageSource(ctx, sys)
+	if err != nil {
+		return false
+	}
+	defer source.Close()
+	return true
+}
+
+func localImageNames(images []string) []string {
+	names := make([]string, 0, len(images))
+	for _, image := range images {
+		names = append(names, containersStorageTransport+image)
+	}
+	return names
 }
 
 func filterIgnoredImages(contextDir string, images []string) ([]string, error) {

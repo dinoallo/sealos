@@ -201,6 +201,7 @@ Remote images are the default resolution mode; source builds are explicit:
 ```shell
 sealos distribution install cloud-pro@v5.1.2-rc6 --package-mode remote
 sealos distribution install <distribution@version> --package-mode source
+sealos distribution install <distribution@version> --package-mode full-source
 sealos distribution install <distribution@version> --package-mode hybrid
 ```
 
@@ -215,6 +216,31 @@ its only Cilium package, `v1.17.1`.
 points at the checkout. Build artifacts are cached under `--build-cache`. `hybrid` mode prefers the remote image and
 falls back to the source build when a package has no remote image. Core images whose build sources are not published
 remain remote-only. `--source-root` is a compatibility base for legacy manifests with relative local paths.
+
+`full-source` mode also builds the application ("project") images that a package's charts and manifests reference, so the
+package image embeds locally built images instead of pulling them. Declare them in an optional
+`packages/<name>/<version>/project.yaml` next to the `Kubefile`; the mode requires a local package repository checkout:
+
+```yaml
+images:
+  - image: ghcr.io/labring/sealos-user-controller:v5.1.2-rc6
+    source:
+      type: git # or local, with path: instead of url/ref
+      url: https://github.com/labring/sealos.git
+      ref: v5.1.2-rc6 # branch, tag, or commit
+      context: controllers/user
+      file: Dockerfile # default Dockerfile
+      build: |
+        make build
+        mv bin/manager bin/controller-user-$TARGETARCH
+```
+
+`image` must carry a tag or digest and match the reference the package's chart uses. Each image is built for the host
+platform with `sealos build -t <image> -f <context>/<file> <context>` after the optional `build` script runs in the
+context (`sh -c`, with `GOOS`, `GOARCH`, `TARGETARCH`, `SEALOS_PROJECT_CONTEXT`, and `SEALOS_PACKAGE_CONTEXT` exported).
+The package image is then built with `sealos build --prefer-local-images`, which saves images present in the local
+containers store and pulls the rest. Build scripts run on the control machine and must find their own toolchain. See
+[`docs/proposals/003-project-image-source-build.md`](docs/proposals/003-project-image-source-build.md) for details.
 
 ### Agent Skill
 

@@ -115,6 +115,23 @@ func TestConfigValidation(t *testing.T) {
 	require.ErrorContains(t, cfg.Validate(), "cloud domain is required")
 }
 
+func TestConfigValidationPackageModes(t *testing.T) {
+	cfg := DefaultConfig()
+	cfg.Masters = "192.0.2.10:22"
+	cfg.CloudDomain = "cloud.example.com"
+	for _, mode := range []distribution.ResolveMode{
+		distribution.ResolveRemote,
+		distribution.ResolveSource,
+		distribution.ResolveFullSource,
+		distribution.ResolveHybrid,
+	} {
+		cfg.PackageMode = mode
+		require.NoError(t, cfg.Validate(), mode)
+	}
+	cfg.PackageMode = "source-all"
+	require.ErrorContains(t, cfg.Validate(), `unsupported package mode "source-all"`)
+}
+
 func TestClusterCommandsPassWorkerNodes(t *testing.T) {
 	cfg := DefaultConfig()
 	cfg.ClusterName = "prod"
