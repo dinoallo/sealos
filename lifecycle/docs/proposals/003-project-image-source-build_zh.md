@@ -94,9 +94,13 @@ Schema：
 
 - `images`（必填，非空）：要构建的项目镜像。常见情况是一个条目；用列表允许一个 package
   产出多个镜像。
-  - `image`（必填）：package 的 chart/manifest 期望的精确引用，必须带 tag 或 digest。
-    `sealos build` 会把本地构建出的镜像按这个引用嵌入；引用不匹配会导致 package 镜像仍然
-    去拉远端镜像。
+  - `image`（必填）：package 的 chart/manifest 期望的精确引用。除非设置了 `tag`，否则必须
+    带 tag 或 digest。`sealos build` 会把本地构建出的镜像按这个引用嵌入；引用不匹配会导致
+    package 镜像仍然去拉远端镜像。
+  - `tag`（可选）：从源码状态解析出的 tag 模板，唯一支持的占位符是 `{{ .Commit }}`。
+    `local` 源使用 checkout 的短 git commit，构建上下文有未提交或未跟踪的改动时追加
+    `-dirty`；`git` 源的 `ref` 必须是完整的 40 位 commit SHA，因为在构建计划阶段解析分支
+    需要网络调用。设置 `tag` 时，`image` 必须是不带 tag 或 digest 的仓库名。
   - `source`（必填）：
     - `type`：`git` 或 `local`。
     - `url`、`ref`：`git` 必填。`ref` 可以是分支、tag 或 commit。
@@ -117,7 +121,10 @@ Schema：
 
 校验规则：
 
-- `image` 必须能解析为规范化的镜像引用，并带 tag 或 digest。
+- `image` 必须能解析为规范化的镜像引用，并带 tag 或 digest；设置 `tag` 时则必须是不带
+  tag 或 digest 的仓库名。
+- `tag` 只能使用 `{{ .Commit }}` 占位符，且解析结果必须是合法的镜像 tag。
+- `git` 源使用 `tag` 时，`ref` 必须是完整的 40 位 commit SHA。
 - `source.type` 必须是 `git` 或 `local`；`git` 要求 `url` 和 `ref`；`local` 要求 `path`。
 - `context` 必须是相对路径，且不含 `..` 组件。
 - 源码物化后，`file` 必须存在于 context 中。
@@ -226,6 +233,21 @@ commit SHA 一视同仁，因此计划不需要知道 ref 的类型。
 `images/skopeo/tar.txt` 里加 `oci-archive:<tar>@<去掉域名的 repo>`，并把镜像加到
 `.sealignore`。这复用了现有机制，但需要先 staging 一份 package 构建上下文，避免修改
 package 仓库的 checkout。`--prefer-local-images` 更简单，且保持构建上下文只读。
+
+### 4b. 动态 tag 注入 chart
+
+动态 tag 只有在部署的 chart 也引用它时才有意义。package 构建会扫描 `charts/` 收集镜像，
+并把相同的 chart 目录复制进 package 镜像，因此在 `sealos build` 运行前，chart values 里
+必须已经有解析后的 tag。在 package 构建命令执行前，installer 会修改 `charts/` 下所有引用
+项目镜像仓库的 chart values 文件：
+
+- `image.repository` + `image.tag`：把 `image.tag` 设为解析后的 tag。
+- 完整的 `image` 字符串：把引用替换为 `<仓库>:<tag>`。
+
+构建期覆盖文件（`charts/<chart>.values.yaml`）也会被修改。package 构建期间构建上下文必须
+可写，构建结束后恢复原始文件；package 构建缓存键在修改前计算，而项目镜像的 key 已经包含
+解析后的 tag。这样镜像扫描和安装时的 Helm release 都能看到动态 tag，源码变化后
+`imagePullPolicy: IfNotPresent` 不会复用旧镜像。
 
 ### 5. 缓存
 

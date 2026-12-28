@@ -235,12 +235,37 @@ images:
         mv bin/manager bin/controller-user-$TARGETARCH
 ```
 
-`image` must carry a tag or digest and match the reference the package's chart uses. Each image is built for the host
-platform with `sealos build -t <image> -f <context>/<file> <context>` after the optional `build` script runs in the
-context (`sh -c`, with `GOOS`, `GOARCH`, `TARGETARCH`, `SEALOS_PROJECT_CONTEXT`, and `SEALOS_PACKAGE_CONTEXT` exported).
+`image` must carry a tag or digest and match the reference the package's chart uses, unless a dynamic `tag` is declared
+(see below). Each image is built for the host platform with
+`sealos build -t <image> -f <context>/<file> <context>` after the optional `build` script runs in the context (`sh -c`,
+with `GOOS`, `GOARCH`, `TARGETARCH`, `SEALOS_PROJECT_CONTEXT`, and `SEALOS_PACKAGE_CONTEXT` exported).
 The package image is then built with `sealos build --prefer-local-images`, which saves images present in the local
 containers store and pulls the rest. Build scripts run on the control machine and must find their own toolchain. See
 [`docs/proposals/003-project-image-source-build.md`](docs/proposals/003-project-image-source-build.md) for details.
+
+A project image can carry a tag derived from the source state instead of a static tag. Set `image` to the repository
+without a tag or digest and `tag` to a template whose only placeholder is `{{ .Commit }}`:
+
+```yaml
+images:
+  - image: ghcr.io/sealos-apps/rearguard
+    tag: 0.1.0-{{ .Commit }} # or 9999-{{ .Commit }} for a live package
+    source:
+      type: local
+      path: /root/rearguard
+      context: .
+```
+
+`{{ .Commit }}` resolves to the short commit of the local git checkout, and `-dirty` is appended when the build context
+has uncommitted or untracked changes; a local source that is not a git checkout cannot resolve the placeholder. For
+`git` sources `ref` must be a full 40-character commit SHA, because resolving a branch would require a network call while
+the build plan is constructed. The resolved tag is part of the project image reference and of the build cache key, so a
+source change produces a new tag even when the image content would otherwise be reused. Before the package image is
+built, the tag is injected into every chart values file under `charts/` that references the image repository
+(`image.repository` + `image.tag`, or a full `image` string). This makes `sealos build` embed the dynamic tag and the
+chart copied into the package image render the same tag, so `imagePullPolicy: IfNotPresent` cannot reuse a stale image.
+The original values files are restored after the build. The chart must render the value, for example
+`{{ .Values.image.tag | default .Chart.AppVersion }}`; a chart that ignores `image.tag` cannot use a dynamic tag.
 
 ### Agent Skill
 

@@ -298,3 +298,98 @@ func TestBuildPlanRemoteRepoSourceModeUsesStableCacheKey(t *testing.T) {
 	require.Equal(t, []CacheKeyDir{{Path: build.Dir, Exclude: []string{".git", "registry"}}}, build.CacheKeyInputs.Dirs)
 	require.NotContains(t, build.Args, "--prefer-local-images")
 }
+
+const dynamicProjectYAML = `images:
+  - image: ghcr.io/labring/sealos-user-controller
+    tag: 0.1.0-{{ .Commit }}
+    source:
+      type: local
+      path: .
+      context: controllers/user
+`
+
+func writeDynamicProjectSource(t *testing.T) (sourceRoot, contextDir, commit string) {
+	t.Helper()
+	sourceRoot = t.TempDir()
+	runTestGit(t, sourceRoot, "init", "-q")
+	runTestGit(t, sourceRoot, "config", "user.email", "test@example.com")
+	runTestGit(t, sourceRoot, "config", "user.name", "Test")
+	runTestGit(t, sourceRoot, "config", "commit.gpgsign", "false")
+	contextDir = filepath.Join(sourceRoot, testProjectContext)
+	require.NoError(t, os.MkdirAll(contextDir, 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(contextDir, "Dockerfile"), []byte("FROM scratch\n"), 0o644))
+	runTestGit(t, sourceRoot, "add", ".")
+	runTestGit(t, sourceRoot, "commit", "-q", "-m", "initial")
+	commit = runTestGit(t, sourceRoot, "rev-parse", "HEAD")
+	return sourceRoot, contextDir, commit
+}
+
+func TestBuildPlanFullSourceDynamicTag(t *testing.T) {
+	repo := writeFullSourceRepo(t, dynamicProjectYAML)
+	sourceRoot, contextDir, commit := writeDynamicProjectSource(t)
+	wantTag := "0.1.0-" + commit[:projectCommitLength]
+
+	plan, err := buildPlanFromRepo(repo, testPackage, ResolveOptions{Mode: ResolveFullSource, SourceRoot: sourceRoot})
+	require.NoError(t, err)
+	require.Empty(t, plan.CleanupDirs)
+	require.Len(t, plan.ProjectImages, 1)
+	project := plan.ProjectImages[0]
+	require.Equal(t, "ghcr.io/labring/sealos-user-controller:"+wantTag, project.Image)
+	require.Equal(t, wantTag, project.Tag)
+	require.Equal(t, contextDir, project.Context)
+	require.Len(t, plan.Commands, 2)
+	projectBuild := plan.Commands[0]
+	require.Equal(t, []string{"build", "-t", project.Image, "-f", filepath.Join(contextDir, "Dockerfile"), contextDir}, projectBuild.Args)
+	packageBuild := plan.Commands[1]
+	require.Equal(t, map[string]string{"ghcr.io/labring/sealos-user-controller": wantTag}, packageBuild.ChartImageTags)
+	require.Contains(t, packageBuild.Args, "--prefer-local-images")
+}
+
+func TestBuildPlanFullSourceDynamicTagFollowsSourceCommit(t *testing.T) {
+	repo := writeFullSourceRepo(t, dynamicProjectYAML)
+	sourceRoot, contextDir, firstCommit := writeDynamicProjectSource(t)
+
+	first, err := buildPlanFromRepo(repo, testPackage, ResolveOptions{Mode: ResolveFullSource, SourceRoot: sourceRoot})
+	require.NoError(t, err)
+	require.Equal(t, "0.1.0-"+firstCommit[:projectCommitLength], first.ProjectImages[0].Tag)
+
+	require.NoError(t, os.WriteFile(filepath.Join(contextDir, "Dockerfile"), []byte("FROM alpine\n"), 0o644))
+	runTestGit(t, sourceRoot, "add", ".")
+	runTestGit(t, sourceRoot, "commit", "-q", "-m", "changed")
+	secondCommit := runTestGit(t, sourceRoot, "rev-parse", "HEAD")
+
+	second, err := buildPlanFromRepo(repo, testPackage, ResolveOptions{Mode: ResolveFullSource, SourceRoot: sourceRoot})
+	require.NoError(t, err)
+	require.Equal(t, "0.1.0-"+secondCommit[:projectCommitLength], second.ProjectImages[0].Tag)
+	require.NotEqual(t, first.ProjectImages[0].CacheKey, second.ProjectImages[0].CacheKey)
+	require.NotEqual(t, first.Commands[len(first.Commands)-1].CacheKey, second.Commands[len(second.Commands)-1].CacheKey)
+}
+
+func TestBuildPlanFullSourceStaticTagHasNoChartTags(t *testing.T) {
+	repo := writeFullSourceRepo(t, localProjectYAML)
+	sourceRoot := t.TempDir()
+	contextDir := writeLocalProjectContext(t, sourceRoot)
+
+	plan, err := buildPlanFromRepo(repo, testPackage, ResolveOptions{Mode: ResolveFullSource, SourceRoot: sourceRoot})
+	require.NoError(t, err)
+	require.Equal(t, testProjectImage, plan.ProjectImages[0].Image)
+	require.Empty(t, plan.ProjectImages[0].Tag)
+	require.Empty(t, plan.Commands[len(plan.Commands)-1].ChartImageTags)
+	require.Equal(t, contextDir, plan.ProjectImages[0].Context)
+}
+
+func TestBuildPlanFullSourceRejectsDynamicTagOnGitBranch(t *testing.T) {
+	repo := writeFullSourceRepo(t, `images:
+  - image: ghcr.io/labring/sealos-user-controller
+    tag: 0.1.0-{{ .Commit }}
+    source:
+      type: git
+      url: https://example.com/repo.git
+      ref: main
+      context: .
+`)
+
+	_, err := buildPlanFromRepo(repo, testPackage, fullSourceOptions())
+	require.ErrorContains(t, err, "package "+testPackageRef)
+	require.ErrorContains(t, err, "full 40-character commit SHA")
+}

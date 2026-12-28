@@ -1940,26 +1940,61 @@ func (i *Installer) runBuildPlan(ctx context.Context, plan distribution.BuildPla
 			continue
 		}
 		key := ""
+		keyErr := error(nil)
 		if command.CacheKey != "" {
-			var err error
-			if key, err = hashes.key(command); err != nil {
+			key, keyErr = hashes.key(command)
+			if keyErr != nil {
 				// Never mix a stable key with the legacy context hash: build
 				// without the cache instead. A dry run does not materialize
 				// sources, so this is expected there and not worth a warning.
 				if !i.Config.DryRun {
-					i.info("Warning: could not resolve the build cache key for %s: %v; building without cache", plan.PackageRef, err)
+					i.info("Warning: could not resolve the build cache key for %s: %v; building without cache", plan.PackageRef, keyErr)
 				}
-				if err := i.run(ctx, cmd); err != nil {
+			}
+		}
+		runBuild := func() error {
+			if keyErr != nil {
+				return i.run(ctx, cmd)
+			}
+			return i.cachedBuildCommand(ctx, plan, cmd, key)
+		}
+		if len(command.ChartImageTags) > 0 {
+			i.info("Chart image tags for %s: %s", plan.PackageRef, distribution.FormatChartImageTags(command.ChartImageTags))
+			if i.Config.DryRun || (keyErr == nil && i.buildCacheExists(key)) {
+				if err := runBuild(); err != nil {
 					return err
 				}
 				continue
 			}
+			restore, err := distribution.InjectChartImageTags(command.Dir, command.ChartImageTags)
+			if err != nil {
+				return fmt.Errorf("prepare chart image tags for %s: %w", plan.PackageRef, err)
+			}
+			buildErr := runBuild()
+			if restoreErr := restore(); restoreErr != nil {
+				return errors.Join(buildErr, restoreErr)
+			}
+			if buildErr != nil {
+				return buildErr
+			}
+			continue
 		}
-		if err := i.cachedBuildCommand(ctx, plan, cmd, key); err != nil {
+		if err := runBuild(); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+// buildCacheExists reports whether a build artifact is already cached for
+// key. It is used to skip chart value injection when the package build will
+// be loaded from the cache instead of run.
+func (i *Installer) buildCacheExists(key string) bool {
+	if key == "" || i.Config.BuildCache == "" {
+		return false
+	}
+	_, err := os.Stat(buildCacheFilePath(i.Config.BuildCache, key))
+	return err == nil
 }
 
 // buildCacheKeys memoizes cache-key input hashes for one build plan.

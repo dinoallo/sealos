@@ -67,6 +67,24 @@ func TestLoadProjectImagesWithoutDeclaration(t *testing.T) {
 	require.Nil(t, images)
 }
 
+func TestLoadProjectImagesDynamicTag(t *testing.T) {
+	repoRoot := writeProjectFile(t, `images:
+  - image: ghcr.io/sealos-apps/rearguard
+    tag: 0.1.0-{{ .Commit }}
+    source:
+      type: local
+      path: /root/rearguard
+      context: .
+`)
+
+	images, err := LoadProjectImages(repoRoot, "user-controller", "v5.1.2-rc6")
+	require.NoError(t, err)
+	require.NotNil(t, images)
+	require.Len(t, images.Images, 1)
+	require.Equal(t, "ghcr.io/sealos-apps/rearguard", images.Images[0].Image)
+	require.Equal(t, "0.1.0-{{ .Commit }}", images.Images[0].Tag)
+}
+
 func TestLoadProjectImagesRejectsUnknownFields(t *testing.T) {
 	repoRoot := writeProjectFile(t, "images:\n  - image: ghcr.io/example/app:v1.0.0\n    typo: true\n")
 
@@ -155,4 +173,116 @@ func TestProjectImagesValidateAcceptsDigestsAndDefaults(t *testing.T) {
 		{Image: "ghcr.io/example/app:v1.0.0", Source: ProjectSource{Type: ProjectSourceLocal, Path: "/src", Context: "./app/nested/"}},
 	}}
 	require.NoError(t, images.Validate())
+}
+
+func TestProjectImagesValidateDynamicTag(t *testing.T) {
+	valid := func(tag string) ProjectImages {
+		return ProjectImages{Images: []ProjectImage{{
+			Image:  "ghcr.io/example/app",
+			Tag:    tag,
+			Source: ProjectSource{Type: ProjectSourceLocal, Path: "/src", Context: "."},
+		}}}
+	}
+	for _, tag := range []string{"0.1.0-{{ .Commit }}", "9999-{{.Commit}}", "v1"} {
+		images := valid(tag)
+		require.NoError(t, images.Validate(), tag)
+	}
+
+	tests := []struct {
+		name    string
+		images  ProjectImages
+		wantErr string
+	}{
+		{
+			name: "image includes a tag",
+			images: ProjectImages{Images: []ProjectImage{{
+				Image:  "ghcr.io/example/app:v1",
+				Tag:    "0.1.0-{{ .Commit }}",
+				Source: ProjectSource{Type: ProjectSourceLocal, Path: "/src", Context: "."},
+			}}},
+			wantErr: "must not include a tag or digest when tag is set",
+		},
+		{
+			name: "image includes a digest",
+			images: ProjectImages{Images: []ProjectImage{{
+				Image:  "ghcr.io/example/app@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+				Tag:    "0.1.0-{{ .Commit }}",
+				Source: ProjectSource{Type: ProjectSourceLocal, Path: "/src", Context: "."},
+			}}},
+			wantErr: "must not include a tag or digest when tag is set",
+		},
+		{
+			name:    "unknown placeholder",
+			images:  valid("0.1.0-{{ .Version }}"),
+			wantErr: "may only use the {{ .Commit }} placeholder",
+		},
+		{
+			name:    "invalid resolved tag",
+			images:  valid("0.1.0 {{ .Commit }}"),
+			wantErr: "is not a valid image tag",
+		},
+		{
+			name:    "empty tag",
+			images:  valid("  "),
+			wantErr: "must not be empty",
+		},
+		{
+			name: "duplicate dynamic image",
+			images: ProjectImages{Images: []ProjectImage{
+				{Image: "ghcr.io/example/app", Tag: "0.1.0-{{ .Commit }}", Source: ProjectSource{Type: ProjectSourceLocal, Path: "/src", Context: "."}},
+				{Image: "ghcr.io/example/app", Tag: "0.1.0-{{ .Commit }}", Source: ProjectSource{Type: ProjectSourceLocal, Path: "/src", Context: "."}},
+			}},
+			wantErr: "declared more than once",
+		},
+		{
+			name: "git source with a branch ref",
+			images: ProjectImages{Images: []ProjectImage{{
+				Image:  "ghcr.io/example/app",
+				Tag:    "0.1.0-{{ .Commit }}",
+				Source: ProjectSource{Type: ProjectSourceGit, URL: "https://example.com/repo.git", Ref: "main", Context: "."},
+			}}},
+			wantErr: "full 40-character commit SHA",
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			err := test.images.Validate()
+			require.ErrorContains(t, err, test.wantErr)
+		})
+	}
+}
+
+func TestExpandProjectTag(t *testing.T) {
+	tag, err := ExpandProjectTag("0.1.0-{{ .Commit }}", "0123456789ab")
+	require.NoError(t, err)
+	require.Equal(t, "0.1.0-0123456789ab", tag)
+
+	tag, err = ExpandProjectTag("9999-{{.Commit}}", "0123456789ab-dirty")
+	require.NoError(t, err)
+	require.Equal(t, "9999-0123456789ab-dirty", tag)
+
+	_, err = ExpandProjectTag("0.1.0-{{ .Commit }}", "")
+	require.ErrorContains(t, err, "commit is required")
+
+	_, err = ExpandProjectTag("", "0123456789ab")
+	require.ErrorContains(t, err, "tag is required")
+}
+
+func TestProjectImagesValidateStaticTagOnGitBranch(t *testing.T) {
+	images := ProjectImages{Images: []ProjectImage{{
+		Image:  "ghcr.io/example/app",
+		Tag:    "v1",
+		Source: ProjectSource{Type: ProjectSourceGit, URL: "https://example.com/repo.git", Ref: "main", Context: "."},
+	}}}
+	require.NoError(t, images.Validate())
+}
+
+func TestProjectImageRepository(t *testing.T) {
+	repo, err := ProjectImageRepository("ghcr.io/sealos-apps/rearguard")
+	require.NoError(t, err)
+	require.Equal(t, "ghcr.io/sealos-apps/rearguard", repo)
+
+	repo, err = ProjectImageRepository("ghcr.io/sealos-apps/rearguard:0.1.0")
+	require.NoError(t, err)
+	require.Equal(t, "ghcr.io/sealos-apps/rearguard", repo)
 }

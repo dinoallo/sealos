@@ -19,6 +19,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 
 	"github.com/containers/image/v5/docker/reference"
@@ -62,9 +63,23 @@ type ProjectSource struct {
 
 // ProjectImage is one application image produced from source.
 type ProjectImage struct {
-	Image  string        `json:"image" yaml:"image"`
+	Image string `json:"image" yaml:"image"`
+	// Tag is an optional image tag template. It is resolved from the source
+	// state before the image is built, so a source change produces a new tag
+	// even when the declared image reference does not change. The only
+	// supported placeholder is {{ .Commit }}. When Tag is set, Image must be
+	// a repository without a tag or digest.
+	Tag    string        `json:"tag,omitempty" yaml:"tag,omitempty"`
 	Source ProjectSource `json:"source" yaml:"source"`
 }
+
+// projectTagCommitPlaceholder matches the only placeholder allowed in a
+// project image tag template.
+var projectTagCommitPlaceholder = regexp.MustCompile(`\{\{\s*\.Commit\s*\}\}`)
+
+// projectTagRegexp is the anchored form of the Docker tag grammar. The
+// exported TagRegexp is intentionally unanchored.
+var projectTagRegexp = regexp.MustCompile(`^` + reference.TagRegexp.String() + `$`)
 
 // ProjectImages is the project.yaml document.
 type ProjectImages struct {
@@ -109,18 +124,80 @@ func (p *ProjectImages) Validate() error {
 		if err != nil {
 			return fmt.Errorf("images[%d].image %q is invalid: %w", index, image.Image, err)
 		}
-		if reference.IsNameOnly(ref) {
+		tag := strings.TrimSpace(image.Tag)
+		if image.Tag != "" {
+			if tag == "" {
+				return fmt.Errorf("images[%d].tag must not be empty", index)
+			}
+			if !reference.IsNameOnly(ref) {
+				return fmt.Errorf("images[%d].image %q must not include a tag or digest when tag is set", index, image.Image)
+			}
+			if err := validateProjectTagTemplate(tag); err != nil {
+				return fmt.Errorf("images[%d].tag %q: %w", index, image.Tag, err)
+			}
+			if projectTagCommitPlaceholder.MatchString(tag) &&
+				image.Source.Type == ProjectSourceGit &&
+				!fullCommitSHA.MatchString(strings.TrimSpace(image.Source.Ref)) {
+				return fmt.Errorf("images[%d].tag requires source.ref to be a full 40-character commit SHA for git sources, got %q", index, image.Source.Ref)
+			}
+		} else if reference.IsNameOnly(ref) {
 			return fmt.Errorf("images[%d].image %q must include a tag or digest", index, image.Image)
 		}
-		if _, exists := seen[image.Image]; exists {
-			return fmt.Errorf("images[%d].image %q is declared more than once", index, image.Image)
+		identity := image.Image
+		if tag != "" {
+			identity = image.Image + ":" + tag
 		}
-		seen[image.Image] = struct{}{}
+		if _, exists := seen[identity]; exists {
+			return fmt.Errorf("images[%d].image %q is declared more than once", index, identity)
+		}
+		seen[identity] = struct{}{}
 		if err := image.Source.Validate(); err != nil {
 			return fmt.Errorf("images[%d].source: %w", index, err)
 		}
 	}
 	return nil
+}
+
+// validateProjectTagTemplate checks the static part of a tag template. The
+// placeholder is replaced by a valid tag character so the rest of the
+// template is still validated.
+func validateProjectTagTemplate(tag string) error {
+	if strings.TrimSpace(tag) == "" {
+		return errors.New("must not be empty")
+	}
+	static := projectTagCommitPlaceholder.ReplaceAllString(tag, "x")
+	if strings.Contains(static, "{{") || strings.Contains(static, "}}") {
+		return errors.New(`may only use the {{ .Commit }} placeholder`)
+	}
+	if !projectTagRegexp.MatchString(static) {
+		return fmt.Errorf("%q is not a valid image tag", tag)
+	}
+	return nil
+}
+
+// ExpandProjectTag resolves a tag template with the commit of its source.
+func ExpandProjectTag(tag, commit string) (string, error) {
+	if strings.TrimSpace(tag) == "" {
+		return "", errors.New("tag is required")
+	}
+	if strings.TrimSpace(commit) == "" {
+		return "", errors.New("commit is required")
+	}
+	expanded := projectTagCommitPlaceholder.ReplaceAllString(tag, commit)
+	if !projectTagRegexp.MatchString(expanded) {
+		return "", fmt.Errorf("resolved tag %q is not a valid image tag", expanded)
+	}
+	return expanded, nil
+}
+
+// ProjectImageRepository returns the normalized repository of an image
+// reference. A tag or digest is ignored.
+func ProjectImageRepository(image string) (string, error) {
+	ref, err := reference.ParseNormalizedNamed(strings.TrimSpace(image))
+	if err != nil {
+		return "", err
+	}
+	return ref.Name(), nil
 }
 
 // Validate checks one project source.

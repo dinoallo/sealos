@@ -192,12 +192,19 @@ type BuildCommand struct {
 	// Dir.
 	CacheKey       string
 	CacheKeyInputs CacheKeyInputs
+	// ChartImageTags maps image repositories to the tags their chart values
+	// must use. The installer injects them into the chart values files of the
+	// build context before the command runs and restores the files afterwards.
+	ChartImageTags map[string]string
 }
 
 // ProjectImagePlan describes one project image stage of a BuildPlan. Its
 // commands are flattened into BuildPlan.Commands ahead of the package build.
 type ProjectImagePlan struct {
-	Image   string
+	Image string
+	// Tag is the resolved dynamic tag. It is empty when the declaration is
+	// static.
+	Tag     string
 	Source  ProjectSource
 	Context string
 	// CacheKey and CacheKeyInputs identify the project image in the build
@@ -505,6 +512,8 @@ func appendProjectImagePlans(plan *BuildPlan, projects *ProjectImages, pkgRef, b
 		return nil
 	}
 	plan.ProjectImages = make([]ProjectImagePlan, 0, len(projects.Images))
+	tagsByRepo := make(map[string]string, len(projects.Images))
+	resolvedImages := make(map[string]string, len(projects.Images))
 	for _, project := range projects.Images {
 		// Errors carry the package and image so a declaration problem is
 		// attributable before any command runs.
@@ -515,11 +524,32 @@ func appendProjectImagePlans(plan *BuildPlan, projects *ProjectImages, pkgRef, b
 		if cleanupDir != "" {
 			plan.CleanupDirs = append(plan.CleanupDirs, cleanupDir)
 		}
+		tag, err := ResolveProjectImageTag(project, contextDir)
+		if err != nil {
+			return fmt.Errorf("package %s project image %s: %w", pkgRef, project.Image, err)
+		}
+		image := project.Image
+		if tag != "" {
+			repo, err := ProjectImageRepository(project.Image)
+			if err != nil {
+				return fmt.Errorf("package %s project image %s: %w", pkgRef, project.Image, err)
+			}
+			image = repo + ":" + tag
+			if previous, exists := tagsByRepo[repo]; exists && previous != tag {
+				return fmt.Errorf("package %s declares project images with conflicting tags %q and %q for repository %s", pkgRef, previous, tag, repo)
+			}
+			tagsByRepo[repo] = tag
+		}
+		if previous, exists := resolvedImages[image]; exists {
+			return fmt.Errorf("package %s project images %s and %s resolve to the same reference %s", pkgRef, previous, project.Image, image)
+		}
+		resolvedImages[image] = project.Image
 		imagePlan := ProjectImagePlan{
-			Image:          project.Image,
+			Image:          image,
+			Tag:            tag,
 			Source:         project.Source,
 			Context:        contextDir,
-			CacheKey:       projectCacheKey(project),
+			CacheKey:       projectCacheKey(image, tag, project.Source),
 			CacheKeyInputs: inputs,
 		}
 		plan.Commands = append(plan.Commands, materialize...)
@@ -532,7 +562,7 @@ func appendProjectImagePlans(plan *BuildPlan, projects *ProjectImages, pkgRef, b
 		}
 		plan.Commands = append(plan.Commands, BuildCommand{
 			Name:           "sealos",
-			Args:           buildArgs(project.Image, contextDir, file, false),
+			Args:           buildArgs(image, contextDir, file, false),
 			Dir:            contextDir,
 			CacheKey:       imagePlan.CacheKey,
 			CacheKeyInputs: inputs,
@@ -620,10 +650,11 @@ func projectBuildScriptCommand(script, contextDir, buildCtx string) BuildCommand
 // embeds, so a changed project source invalidates the package image cache.
 func packageBuildCommand(pkg Package, image, buildCtx string, preferLocal bool, projects []ProjectImagePlan) BuildCommand {
 	command := BuildCommand{
-		Name:     "sealos",
-		Args:     buildArgs(image, buildCtx, "Kubefile", preferLocal),
-		Dir:      buildCtx,
-		CacheKey: packageCacheKey(pkg, projects),
+		Name:           "sealos",
+		Args:           buildArgs(image, buildCtx, "Kubefile", preferLocal),
+		Dir:            buildCtx,
+		CacheKey:       packageCacheKey(pkg, projects),
+		ChartImageTags: chartImageTags(projects),
 		CacheKeyInputs: CacheKeyInputs{Dirs: []CacheKeyDir{{
 			Path:    buildCtx,
 			Exclude: []string{excludedVCSDir, constants.RegistryDirName},
@@ -636,13 +667,43 @@ func packageBuildCommand(pkg Package, image, buildCtx string, preferLocal bool, 
 	return command
 }
 
-// projectCacheKey identifies a project image by its declaration. The source
-// content is folded in at execution time through CacheKeyInputs.
-func projectCacheKey(project ProjectImage) string {
-	source := project.Source
-	return CacheKeyHash(
+// chartImageTags returns the repository-to-tag map of the project images of a
+// package that declare a tag. Declarations without a tag are omitted because
+// the chart already references the declared image reference.
+func chartImageTags(projects []ProjectImagePlan) map[string]string {
+	var tags map[string]string
+	for _, project := range projects {
+		if project.Tag == "" {
+			continue
+		}
+		repo, err := ProjectImageRepository(project.Image)
+		if err != nil {
+			continue
+		}
+		if tags == nil {
+			tags = make(map[string]string, len(projects))
+		}
+		tags[repo] = project.Tag
+	}
+	return tags
+}
+
+// projectCacheKey identifies a project image by its resolved reference and
+// source declaration. The source content is folded in at execution time
+// through CacheKeyInputs.
+func projectCacheKey(image, tag string, source ProjectSource) string {
+	parts := []string{
 		"project-image-v1",
-		project.Image,
+		image,
+	}
+	if tag != "" {
+		// The resolved tag is part of the key even though image already
+		// contains it: a rebase can move the commit without changing the
+		// source hash, and the cached image must still be rebuilt under the
+		// new tag.
+		parts = append(parts, "tag="+tag)
+	}
+	parts = append(parts,
 		string(source.Type),
 		source.URL,
 		source.Ref,
@@ -651,6 +712,7 @@ func projectCacheKey(project ProjectImage) string {
 		source.File,
 		source.Build,
 	)
+	return CacheKeyHash(parts...)
 }
 
 // packageCacheKey identifies a package image by its reference and the project

@@ -419,3 +419,110 @@ func mustHashFile(t *testing.T, path string) string {
 	require.NoError(t, err)
 	return hash
 }
+
+func chartTagBuildPlan(t *testing.T) (distribution.BuildPlan, string, []byte) {
+	t.Helper()
+	buildCtx := t.TempDir()
+	chartDir := filepath.Join(buildCtx, "charts", "rearguard")
+	require.NoError(t, os.MkdirAll(chartDir, 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(chartDir, "Chart.yaml"), []byte("apiVersion: v2\nname: rearguard\n"), 0o644))
+	valuesPath := filepath.Join(chartDir, "values.yaml")
+	original := []byte("image:\n  repository: ghcr.io/labring/sealos-user-controller\n  tag: \"\"\n")
+	require.NoError(t, os.WriteFile(valuesPath, original, 0o644))
+
+	plan := distribution.BuildPlan{
+		PackageRef: "user-controller@v5.1.2-rc6",
+		Image:      planTestPackageImage,
+		Commands: []distribution.BuildCommand{{
+			Name:           "sealos",
+			Args:           []string{"build", "-t", planTestPackageImage, "-f", filepath.Join(buildCtx, "Kubefile"), buildCtx},
+			Dir:            buildCtx,
+			CacheKey:       "test-chart-tags",
+			ChartImageTags: map[string]string{"ghcr.io/labring/sealos-user-controller": "0.1.0-0123456789ab"},
+		}},
+	}
+	return plan, valuesPath, original
+}
+
+func TestRunBuildPlanInjectsChartImageTags(t *testing.T) {
+	plan, valuesPath, original := chartTagBuildPlan(t)
+	patchedDuringBuild := false
+	runner := &buildPlanRunner{hook: func(command Command) error {
+		if command.Name == "sealos" && len(command.Args) > 0 && command.Args[0] == "build" {
+			data, err := os.ReadFile(valuesPath)
+			require.NoError(t, err)
+			patchedDuringBuild = strings.Contains(string(data), "0.1.0-0123456789ab")
+		}
+		return nil
+	}}
+
+	require.NoError(t, planInstaller(t.TempDir(), runner).runBuildPlan(context.Background(), plan))
+	require.True(t, patchedDuringBuild)
+	restored, err := os.ReadFile(valuesPath)
+	require.NoError(t, err)
+	require.Equal(t, original, restored)
+}
+
+func TestRunBuildPlanInjectsChartImageTagsWithoutCacheKey(t *testing.T) {
+	plan, valuesPath, original := chartTagBuildPlan(t)
+	// An unresolvable cache key makes the installer build without the cache;
+	// chart tag injection must still happen around that direct build.
+	plan.Commands[0].CacheKey = "unresolvable"
+	plan.Commands[0].CacheKeyInputs = distribution.CacheKeyInputs{Files: []string{filepath.Join(t.TempDir(), "missing")}}
+
+	patchedDuringBuild := false
+	runner := &buildPlanRunner{hook: func(command Command) error {
+		if command.Name == "sealos" && len(command.Args) > 0 && command.Args[0] == "build" {
+			data, err := os.ReadFile(valuesPath)
+			require.NoError(t, err)
+			patchedDuringBuild = strings.Contains(string(data), "0.1.0-0123456789ab")
+		}
+		return nil
+	}}
+
+	require.NoError(t, planInstaller(t.TempDir(), runner).runBuildPlan(context.Background(), plan))
+	require.True(t, patchedDuringBuild)
+	restored, err := os.ReadFile(valuesPath)
+	require.NoError(t, err)
+	require.Equal(t, original, restored)
+}
+
+func TestRunBuildPlanSkipsChartTagInjectionOnCacheHit(t *testing.T) {
+	plan, valuesPath, original := chartTagBuildPlan(t)
+	cacheDir := t.TempDir()
+	require.NoError(t, planInstaller(cacheDir, &buildPlanRunner{}).runBuildPlan(context.Background(), plan))
+
+	second := &buildPlanRunner{hook: func(command Command) error {
+		if command.Name == "sealos" && len(command.Args) > 0 && command.Args[0] == "build" {
+			t.Fatal("package build must be loaded from the cache")
+		}
+		return nil
+	}}
+	require.NoError(t, planInstaller(cacheDir, second).runBuildPlan(context.Background(), plan))
+	unchanged, err := os.ReadFile(valuesPath)
+	require.NoError(t, err)
+	require.Equal(t, original, unchanged)
+}
+
+func TestRunBuildPlanDryRunDoesNotPatchCharts(t *testing.T) {
+	plan, valuesPath, original := chartTagBuildPlan(t)
+	installer := &Installer{
+		Config: Config{DryRun: true, BuildCache: t.TempDir()},
+		Runner: &buildPlanRunner{},
+		Stdout: &bytes.Buffer{},
+	}
+	require.NoError(t, installer.runBuildPlan(context.Background(), plan))
+	unchanged, err := os.ReadFile(valuesPath)
+	require.NoError(t, err)
+	require.Equal(t, original, unchanged)
+}
+
+func TestRunBuildPlanFailsWhenChartTagHasNoMatch(t *testing.T) {
+	plan, _, _ := chartTagBuildPlan(t)
+	emptyCtx := t.TempDir()
+	require.NoError(t, os.MkdirAll(filepath.Join(emptyCtx, "charts"), 0o755))
+	plan.Commands[0].Dir = emptyCtx
+	err := planInstaller(t.TempDir(), &buildPlanRunner{}).runBuildPlan(context.Background(), plan)
+	require.ErrorContains(t, err, "no chart values file")
+	require.ErrorContains(t, err, "ghcr.io/labring/sealos-user-controller")
+}

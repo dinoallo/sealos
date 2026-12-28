@@ -104,9 +104,16 @@ Schema:
 
 - `images` (required, non-empty): project images to build. The common case is one entry; the
   list allows a package to produce several images.
-  - `image` (required): the exact reference the package's charts/manifests expect, including a
-    tag or digest. `sealos build` embeds the locally built image under this reference, so a
-    mismatch produces a package image that still pulls the remote image.
+  - `image` (required): the exact reference the package's charts/manifests expect. It must
+    include a tag or digest unless `tag` is set. `sealos build` embeds the locally built image
+    under this reference, so a mismatch produces a package image that still pulls the remote
+    image.
+  - `tag` (optional): a tag template resolved from the source state. The only placeholder is
+    `{{ .Commit }}`. For `local` sources the commit is the short git commit of the checkout and
+    `-dirty` is appended when the build context has uncommitted or untracked changes. For `git`
+    sources `ref` must be a full 40-character commit SHA, because resolving a branch would
+    require a network call while the plan is built. When `tag` is set, `image` must be a
+    repository without a tag or digest.
   - `source` (required):
     - `type`: `git` or `local`.
     - `url`, `ref`: required for `git`. `ref` may be a branch, tag, or commit.
@@ -132,7 +139,10 @@ Schema:
 
 Validation rules:
 
-- `image` must parse as a normalized image reference and include a tag or digest.
+- `image` must parse as a normalized image reference and include a tag or digest, unless `tag`
+  is set, in which case it must be a repository without a tag or digest.
+- `tag` may only use the `{{ .Commit }}` placeholder and must resolve to a valid image tag.
+- `tag` with a `git` source requires `ref` to be a full 40-character commit SHA.
 - `source.type` must be `git` or `local`; `git` requires `url` and `ref`; `local` requires
   `path`.
 - `context` must be a relative path without `..` components.
@@ -246,6 +256,24 @@ Alternative considered: save the project image to `images/skopeo/<name>.tar`, ad
 `.sealignore`. This uses existing machinery but requires staging a copy of the package build
 context to avoid mutating the package repository checkout. The `--prefer-local-images` approach
 is simpler and keeps the build context read-only.
+
+### 4b. Dynamic Tag Chart Injection
+
+A dynamic tag is only useful when the deployed chart references it. The package build scans
+`charts/` to collect images and copies the same chart directories into the package image, so the
+resolved tag must be present in the chart values before `sealos build` runs. Before the package
+build command, the installer patches every chart values file under `charts/` that references the
+project image repository:
+
+- `image.repository` + `image.tag`: set `image.tag` to the resolved tag.
+- a full `image` string: replace the reference with `<repository>:<tag>`.
+
+Build-time override files (`charts/<chart>.values.yaml`) are patched as well. The build context
+must be writable for the duration of the package build; the original files are restored after it.
+The package build cache key is computed before the patch, and it already contains the resolved tag
+through the project image key. This makes the tag visible to both the image scan and the installed
+Helm release, so `imagePullPolicy: IfNotPresent` cannot reuse a stale image after the source
+changes.
 
 ### 5. Caching
 
